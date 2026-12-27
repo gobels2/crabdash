@@ -1,13 +1,16 @@
 """python -m unittest      Uses temp folders only: no real settings, registry, log or COM port."""
 import contextlib
+import http.server
 import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -53,9 +56,25 @@ class Line(unittest.TestCase):
     def test_bad_text_keeps_29_fields(self):
         text = crabdash.line(NOW, 0, [("|\nname 12345", 100, 4, "a|b\r\nç" + "x" * 40)] * 6)
         self.assertEqual(len(text.split("|")), 29)
-        self.assertEqual(text.split("|")[4:8], ["name 12", "100", "4", "ab" + "x" * 21])
+        self.assertEqual(text.split("|")[4:8], ["name 12", "100", "4", "abc" + "x" * 20])
         self.assertTrue(text.isascii() and text.isprintable())
-        self.assertLessEqual(len(text), 255)
+        self.assertLessEqual(len(text), 700)
+
+    def test_list_from_the_readme(self):
+        text = crabdash.list_line("Herdr: 2 for you", "15:42", "", [(3, "LOGIN PAGE", "answer~2 min"),
+                                                                    (2, "Weekly report", "done~14 min")])
+        self.assertEqual(text, "CL1|Herdr: 2 for you|15:42||3|LOGIN PAGE|answer~2 min|2|Weekly report|done~14 min|END")
+        self.assertIn(text, (crabdash.HERE.parent / "README.md").read_text("utf-8"))
+
+    def test_the_longest_list(self):
+        text = crabdash.list_line("t" * 99, "c" * 99, "m" * 99, [(4, "ã|" * 99, "n" * 99)] * 5)
+        self.assertEqual([len(field) for field in text.split("|")], [3, 23, 15, 63] + [1, 79, 23] * 5 + [3])
+        self.assertLessEqual(len(text), 700)
+        self.assertTrue(text.isascii())
+
+    def test_clean(self):
+        text = crabdash.clean("\u2733 Preço \u2014 \u201cação\u201d 3\u00d72\u2026", 40)
+        self.assertEqual(text, 'Preco - "acao" 3x2...')
 
 
 class ClaudeNumbers(TempFolder):
@@ -77,7 +96,8 @@ class ClaudeNumbers(TempFolder):
         self.session("expired", NOW - 10, five_hour=(99, NOW - 1), seven_day=(99, NOW))
         (self.folder / "corrupt.json").write_text('{"ts": 1')
         (self.folder / "wrong.json").write_text('{"ts": 1e12, "five_hour": {"used": "x", "resets_at": null}}')
-        self.assertEqual(self.read(), (1, [("5-hour", 36, 1, "resets~1 h 0 min"), ("Weekly", 86, 3, "resets~Mon 15:42")]))
+        self.assertEqual(self.read(), (1, [("5-hour", 36, 1, "resets~1 h 0 min"),
+                                           ("Weekly", 86, 3, "resets~Mon 15:42")]))
 
     def test_plan_without_a_5_hour_limit(self):
         self.session("a", NOW - 100, seven_day=(18, NOW + 5 * DAY + 5.3 * HOUR))
@@ -112,6 +132,145 @@ class ClaudeNumbers(TempFolder):
             os.utime(self.folder / f"{name}.json", (NOW - age * DAY,) * 2)
         crabdash.delete_old_sessions(self.folder, NOW)
         self.assertEqual([path.name for path in self.folder.iterdir()], ["new.json"])
+
+
+class FakePipe(io.BytesIO):
+    """Herdr's core: first a message that nobody asked for, then the answer in two parts."""
+    def __init__(self, terminals):
+        super().__init__()
+        answer = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"terminals": terminals}}).encode() + b"\n"
+        self.parts = [b'{"jsonrpc":"2.0","method":"hello"}\n' + answer[:50], answer[50:]]
+
+    def read(self, size):
+        return self.parts.pop(0) if self.parts else b""
+
+
+def terminal(state, minutes, tab, seen="1", address="t1", life="live", title="a title"):
+    return {"address": address, "state": life, "status": state and {"app": "claude-code", "state": state}, "turn": 2,
+            "status_ms": (time.time() - minutes * 60) * 1000, "title": title,
+            "labels": {"where": "Home / " + tab, "herdr.seen": seen}}
+
+
+class HerdrPage(unittest.TestCase):
+    def line(self, open_pipe):
+        with mock.patch.object(crabdash, "open", open_pipe, create=True):
+            return crabdash.make_lists()[0].line(0)
+
+    def test_only_sessions_that_need_you(self):
+        terminals = [terminal("done", 14, "Weekly report"), terminal("done", 5, "seen", seen="2"),
+                     terminal("working", 1, "works"), terminal("idle", 1, "idle"), terminal(None, 1, "shell"),
+                     terminal("blocked", 1, "other computer", address="server/t1"),
+                     terminal("blocked", 1, "closed", life="finished"),
+                     terminal("error", 200, "import / script"), terminal("blocked", 90, "LOGIN PAGE", seen="2"),
+                     terminal("done", 3 * 1440, "1", title="\u2733 Fix the caf\u00e9 menu"),
+                     terminal("blocked", 2, "newer question")]
+        text = self.line(lambda *args, **kwargs: FakePipe(terminals))
+        self.assertRegex(text, r"^CL1\|Herdr: 5 for you\|\d\d:\d\d\|\|3\|newer question\|answer~2 min"
+                               r"\|3\|LOGIN PAGE\|answer~1 h\|4\|import / script\|error~3 h"
+                               r"\|2\|Weekly report\|done~14 min\|2\|Fix the cafe menu\|done~3 d\|END$")
+
+    def test_no_session(self):
+        text = self.line(lambda *args, **kwargs: FakePipe([]))
+        self.assertRegex(text, r"^CL1\|Herdr\|..:..\|No session needs you\.\|END$")
+
+    def test_herdr_is_off(self):
+        self.assertIn("|Herdr does not run.|END", self.line(mock.Mock(side_effect=FileNotFoundError)))
+        self.assertIn("|Herdr does not answer.|END", self.line(mock.Mock(side_effect=OSError)))
+        closed = FakePipe([])
+        closed.parts = []
+        self.assertIn("|Herdr does not answer.|END", self.line(lambda *args, **kwargs: closed))
+
+
+class FakePaperclip(http.server.BaseHTTPRequestHandler):
+    tasks, calls = [], []
+
+    def do_GET(self):
+        self.calls.append(self.path)
+        good = self.headers["Authorization"] == "Bearer good-key"
+        self.send_response(302 if self.path == "/moved" else 200 if good else 401)
+        self.send_header("Location", "/api/agents/me")
+        self.end_headers()
+        if good:
+            self.wfile.write(json.dumps(self.tasks if "/issues" in self.path else {"companyId": "c1"}).encode())
+
+    def log_message(self, *args):
+        pass
+
+
+class PaperclipPage(TempFolder):
+    def setUp(self):
+        super().setUp()
+        def task(status, hours, title):
+            when = datetime.fromtimestamp(time.time() - hours * HOUR, timezone.utc)
+            return {"status": status, "title": title, "updatedAt": when.strftime("%Y-%m-%dT%H:%M:%S.123Z")}
+        FakePaperclip.tasks = [task("todo", 23.5, "Order paper"), task("backlog", 2900, "Ideas"),
+                               task("in_progress", 0, "Photos"), task("blocked", 72.5, "Price list"),
+                               task("in_review", 5.5, "Manual"), task("todo", 2.5, "Call the bank")]
+        FakePaperclip.calls = []
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakePaperclip)
+        threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}"
+        patch = mock.patch.multiple(crabdash, DATA=self.folder, PAPERCLIP=self.folder / "paperclip.json")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def enter(self, key):
+        with mock.patch("builtins.input", return_value=self.url), mock.patch("getpass.getpass", return_value=key), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            crabdash.paperclip()
+        return output.getvalue()
+
+    def test_key_and_page(self):
+        page = crabdash.make_lists()[1]
+        self.assertIn("|No key yet.~Run: python crabdash.py paperclip|END", page.line(0))
+        with self.assertRaisesRegex(SystemExit, r"refuses the key\. Nothing saved\."):
+            self.enter("bad-key")
+        self.assertFalse(crabdash.PAPERCLIP.exists())
+        self.assertEqual(self.enter(" good-key\n"), "Saved. Open tasks: 6.\n")
+
+        page.next_read = 0
+        self.assertRegex(page.line(0), r"^CL1\|Paperclip: 6 open\|1/2   ..:..\|\|4\|Price list\|blocked~3 d"
+                                       r"\|3\|Manual\|review~5 h\|2\|Photos\|doing~now"
+                                       r"\|0\|Call the bank\|to do~2 h\|0\|Order paper\|to do~23 h\|END$")
+        self.assertRegex(page.line(10), r"^CL1\|Paperclip: 6 open\|2/2   ..:..\|\|0\|Ideas\|backlog~120 d\|END$")
+        self.assertIn("|1/2 ", page.line(20))
+        self.assertEqual(FakePaperclip.calls[-1], "/api/companies/c1/issues?view=compact&limit=1000"
+                                                  "&status=blocked,in_review,in_progress,todo,backlog")
+        self.assertEqual(len(FakePaperclip.calls), 4)  # one bad key, two for the good one, one for three lines
+
+    def test_errors(self):
+        good = {"url": self.url, "key": "good-key", "company": "c1"}
+        for settings, path, text in ((good, "/moved", "error 302"),
+                                     ({**good, "key": "bad\nkey"}, "/", "does not answer"),
+                                     ({**good, "url": "http://127.0.0.1:9"}, "/", "does not answer")):
+            with self.assertRaisesRegex(crabdash.Unavailable, text):
+                crabdash.paperclip_get(settings, path)
+        self.assertEqual(FakePaperclip.calls, ["/moved"])  # it did not follow the redirect
+
+
+class SlowPage(unittest.TestCase):
+    def page(self, read):
+        return crabdash.List("Test", "open", "Nothing.", crabdash.TASK_STATES, read, every=30)
+
+    def test_a_slow_answer_does_not_stop_the_display(self):
+        page = self.page(lambda: time.sleep(0.6) or [("todo", time.time(), "late")])
+        start = time.monotonic()
+        self.assertIn("|Waiting for Test...|END", page.line(0))
+        self.assertLess(time.monotonic() - start, 0.5)
+        page.thread.join()
+        self.assertIn("Test: 1 open", page.line(0))
+        page.result = page.result[0] - 61, *page.result[1:]  # an old list, for example from before the page was away
+        self.assertIn("|Waiting for Test...|END", page.line(0))
+
+    def test_an_unexpected_error(self):
+        page = self.page(lambda: {}["missing"])
+        with self.assertLogs("crabdash") as logs:
+            self.assertIn("|Error: see crabdash.log|END", page.line(0))
+            page.next_read = 0
+            page.line(0)
+        self.assertEqual(len(logs.records), 1)
 
 
 class Gpu(unittest.TestCase):
@@ -173,8 +332,9 @@ class StatusLine(TempFolder):
 
 
 class FakePort:
-    def __init__(self, reply=b""):
+    def __init__(self, reply=b"", taps=()):
         self.reply, self.input, self.sent, self.broken, self.closed = reply, b"\xff\xfeets Jul 29\r\n", [], False, False
+        self.taps = taps  # the finger taps after these lines
 
     def read(self, size):
         if self.broken:
@@ -188,6 +348,8 @@ class FakePort:
         self.sent.append(data)
         if data == b"?\n":
             self.input += self.reply
+        if len(self.sent) in self.taps:
+            self.input += b"TAP\r\n"
 
     def close(self):
         self.closed = True
@@ -225,6 +387,15 @@ class UsbLink(unittest.TestCase):
             self.assertEqual(port.sent[-1], b"data\n")
         self.assertEqual([record.getMessage() for record in logs.records],
                          ["connected: COM5", "lost: COM5 (cable out)", "connected: COM6"])
+
+    def test_tap(self):
+        port = self.ports["COM5"] = FakePort(b"CRABDASH 1\n")
+        with self.assertLogs("crabdash"):
+            self.seconds(2)
+        for data, tapped in ((b"", False), (b"TA", False), (b"P\r", False), (b"\nCRA", True), (b"BDASH 1\r\n", False)):
+            port.input, self.link.tapped = data, False
+            self.seconds(1)
+            self.assertEqual(self.link.tapped, tapped, data)
 
     def test_wrong_device_waits_30_seconds(self):
         port = self.ports["COM5"] = FakePort(b"hello\n")
@@ -289,8 +460,10 @@ class Settings(TempFolder):
 def run_with_a_fake_display(folder):
     """The real loop in a child process, with its own names and folder. The first two lines fail."""
     crabdash.MUTEX, crabdash.STOP_EVENT = r"Local\CrabDashTest", r"Local\CrabDashTestStop"
-    crabdash.DATA, crabdash.SESSIONS = Path(folder), Path(folder) / "sessions"
-    port, link, real_line, calls = FakePort(b"CRABDASH 1\n"), crabdash.Link, crabdash.current_line, []
+    crabdash.DATA, crabdash.SESSIONS, crabdash.PAPERCLIP = (Path(folder) / name for name in ("", "sessions", "no.json"))
+    crabdash.herdr_terminals = lambda: []
+    port, link, calls = FakePort(b"CRABDASH 1\n", taps=(2, 3, 4)), crabdash.Link, []
+    real_line = crabdash.current_line
 
     def current_line(*args):
         calls.append(1)
@@ -320,8 +493,11 @@ class Program(TempFolder):
             self.assertFalse(crabdash.is_running())
         self.assertEqual(output.getvalue(), "CrabDash does not run.\nCrabDash stopped.\n")
         sent = first.communicate(timeout=10)[0]
-        self.assertTrue(sent.startswith("True ?\nCD1|"), sent)
-        self.assertGreaterEqual(sent.count("|END\n"), 2)
+        rows = sent.strip().splitlines()
+        self.assertEqual([row[:12] for row in rows[:5]], ["True ?", rows[1][:12], "CL1|Herdr|" + rows[2][10:12],
+                                                          "CL1|Papercli", rows[4][:12]], sent)
+        self.assertTrue(all(row.startswith("CD1|") and row.endswith("|END") for row in [rows[1], *rows[4:]]), sent)
+        self.assertGreaterEqual(len(rows), 6)
         text = (self.folder / "crabdash.log").read_text("utf-8")
         self.assertEqual((text.count("connected: COM5"), text.count("KeyError: 'missing'")), (1, 1), text)
 

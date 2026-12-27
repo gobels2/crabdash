@@ -12,7 +12,7 @@ static const int W = 320, H = 240;
 static const uint32_t AWAY_MS = 10 * 1000, OFF_MS = 5 * 60 * 1000; // time without a good line
 static const uint8_t LIGHT[] = {255, 128, 38};                     // 100 %, 50 %, 15 %
 static const uint8_t LIGHT_AWAY = 26;
-static const uint32_t TAP_MS = 40, HOLD_MS = 1500;
+static const uint32_t TAP_MS = 40, GAP_MS = 60, HOLD_MS = 1500, TURN_MS = 6000;
 
 // The board with two USB connectors has an ST7789 that LovyanGFX does not know: its ID is 81 B3, or it tells no ID
 // (forum.arduino.cc/t/1407350, post 10). Do not define LGFX_ESP32_2432W328: that board has the same ID and other pins.
@@ -111,6 +111,7 @@ static void read_serial()
     static char line[DASH_LINE_MAX + 2];
     static size_t length;
     static dash_model_t model;
+    static dash_list_t list;
     while (Serial.available()) {
         char c = Serial.read();
         if (c != '\n') {
@@ -120,11 +121,11 @@ static void read_serial()
         line[length] = 0;
         length = 0;
         if (!strcmp(line, "?")) hello();
-        else if (dash_parse(line, &model)) {
-            last_line = millis();
-            away = false;
-            dash_ui_show(&model);
-        }
+        if (dash_parse(line, &model)) dash_ui_show(&model);
+        else if (dash_parse_list(line, &list)) dash_ui_show_list(&list);
+        else continue;
+        last_line = millis();
+        away = false;
     }
 }
 
@@ -140,29 +141,43 @@ static void check_away()
     if (level != shown) lcd.setBrightness(shown = level);
 }
 
-// A tap: the next brightness. A long touch: the picture upside down, for the other way to put the board on the desk.
+static void next_light(int steps)
+{
+    light = (light + steps) % sizeof LIGHT;
+    saved.putUChar("light", light);
+}
+
+// A tap: the PC sends the next page. A touch of 1.5 s: the next brightness. A touch of 6 s: the old brightness again,
+// and the picture upside down, for the other way to put the board on the desk.
 static void check_touch()
 {
-    static uint32_t next, start;
-    static bool down, held;
+    static uint32_t next, start, end;
+    static bool before;
+    static enum { NO, TOUCHED, LIGHTED, TURNED } state;
     uint32_t now = millis();
     if ((int32_t)(now - next) < 0) return;
     next = now + 20;
     bool touched = !away && lcd.getTouch((int16_t *)nullptr, (int16_t *)nullptr);
-    if (touched && !down) {
+    if (before && !touched) end = now;
+    before = touched;
+    if (!touched) {
+        if (state == NO || now - end < GAP_MS) return; // a shorter gap is a bounce, not a second tap
+        if (state == TOUCHED && !away && end - start >= TAP_MS) Serial.println("TAP");
+        state = NO;
+    } else if (state == NO) {
         start = now;
-        held = false;
-    } else if (touched && !held && now - start >= HOLD_MS) {
-        held = true;
+        state = TOUCHED;
+    } else if (state == TOUCHED && now - start >= HOLD_MS) {
+        next_light(1);
+        state = LIGHTED;
+    } else if (state == LIGHTED && now - start >= TURN_MS) {
+        next_light(sizeof LIGHT - 1);
         flipped = !flipped;
         saved.putBool("flipped", flipped);
         lcd.setRotation(flipped ? 3 : 1);
         lv_obj_invalidate(lv_scr_act());
-    } else if (!touched && down && !held && !away && now - start >= TAP_MS) {
-        light = (light + 1) % sizeof LIGHT;
-        saved.putUChar("light", light);
+        state = TURNED;
     }
-    down = touched;
 }
 
 void setup()

@@ -1,16 +1,20 @@
 # CrabDash
 
 A small desk display for a Windows laptop. One look shows how much of your Claude limit is used, how much of the week is
-gone, and how busy the PC is: CPU, RAM, GPU and disk.
+gone, and how busy the PC is: CPU, RAM, GPU and disk. A tap shows two more pages: the Claude Code sessions in Herdr that
+need you, and the open tasks in Paperclip.
 
 <img src="crabdash/screen.png" width="480" alt="The CrabDash screen: two rings with Claude's weekly usage and the part of the week that is gone, a pixel crab that types, the clock, and four bars for CPU, RAM, GPU and disk.">
 
+<img src="crabdash/lists.png" width="640" alt="The two list pages. Herdr: one session needs an answer, one stopped with an error, one is done. Paperclip: the first five of twelve open tasks, each with its status and its age.">
+
 - **Hardware:** the "Cheap Yellow Display" (ESP32-2432S028R, 2.8", 320×240), about 10 to 15 dollars. One USB data cable.
-- **No Wi-Fi, no account, no login token.** The PC sends one line of text each second over USB. The Claude numbers
+- **No Wi-Fi, and no login token of Claude.** The PC sends one line of text each second over USB. The Claude numbers
   come from Claude Code's own status line.
 - **The crab tells you more:** it types while Claude answers, it stands in the rain when a limit is at 90 % or more,
   and it sleeps when there is no news from Claude for 30 minutes.
 - **It fits your plan:** with a 5-hour limit, the rings show the 5-hour and the weekly limit.
+- **The two lists are optional:** without Herdr or Paperclip, their pages say so, and the first page works as before.
 
 CrabDash is a fork. It is **based on [ClawPal](https://github.com/Kaayoos/clawpal) by
 [MinimalPulse](https://minimalpulse.com/)** and is independently maintained by [gobels2](https://github.com/gobels2).
@@ -45,13 +49,18 @@ with a Pro, Max or Ultra plan.
 (only when there is none, with a backup in `settings.json.before-crabdash`). The Claude numbers appear after the next
 answer in Claude Code.
 
+4. Only for the Paperclip page: make an API key on Paperclip's page of an agent ("API Keys"), then run
+   `python crabdash.py paperclip` and paste the key. The Herdr page needs no step.
+
 ## Use
 
 | Action | Result |
 |---|---|
-| Tap the screen | Brightness: 100 %, 50 %, 15 % |
-| Hold the screen for 1.5 s | Turns the picture upside down, for the other way to put the board on the desk |
-| `python crabdash.py once` | Prints the line that the display gets |
+| Tap the screen | The next page: Claude and the PC, Herdr, Paperclip |
+| Hold the screen for 1.5 s | Brightness: 100 %, 50 %, 15 % |
+| Hold the screen for 6 s | Turns the picture upside down, for the other way to put the board on the desk |
+| `python crabdash.py once` | Prints the line of each page |
+| `python crabdash.py paperclip` | Asks for Paperclip's address and key, checks them and saves them |
 | `python crabdash.py stop` | Stops the program and frees the COM port. Do this before you flash the board |
 | `python crabdash.py start` | Starts it again, with no window |
 | `python crabdash.py uninstall` | Removes the autostart and the status line |
@@ -60,7 +69,7 @@ The log is `%LOCALAPPDATA%\crabdash\crabdash.log`.
 
 ## Change it
 
-[crabdash/README.md](crabdash/README.md) has the parts, the line format and the reasons.
+[crabdash/README.md](crabdash/README.md) has the parts, the line formats and the reasons.
 `python crabdash/sim/sim.py` draws the screen on the PC with the same code as the board, so you can change the picture
 without the hardware. `python -m unittest` in `crabdash/pc` tests the PC program.
 

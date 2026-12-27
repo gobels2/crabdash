@@ -1,8 +1,12 @@
-"""CrabDash, PC side: sends Claude's usage limits and the PC's load to the USB display, one line each second.
+"""CrabDash, PC side: sends one page to the USB display, one line each second. A tap on the display gives the next page:
+Claude's usage limits with the PC's load, Herdr's sessions that need you, Paperclip's open tasks.
 
-python crabdash.py [run | once | start | stop | install | uninstall]      The line format is in ../README.md
+python crabdash.py [run | once | start | stop | install | uninstall | paperclip]      The line formats: ../README.md
 """
+import contextlib
 import ctypes
+import getpass
+import http.client
 import json
 import logging
 import logging.handlers
@@ -11,15 +15,21 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import traceback
+import unicodedata
 import winreg
 from ctypes import wintypes
+from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 DATA = Path(os.environ["LOCALAPPDATA"]) / "crabdash"
 SESSIONS = DATA / "sessions"
+PAPERCLIP = DATA / "paperclip.json"
+HERDR = rf"\\.\pipe\herdr-core-{getpass.getuser()}-default.sock"
 SETTINGS = (Path.home() / ".claude" / "settings.json").resolve()
 PYTHONW = HERE / ".venv" / "Scripts" / "pythonw.exe"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -28,7 +38,10 @@ DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 GIB = 1024 ** 3
 NO_DATA = (-1, "")
-GREY, CLAUDE, PC, WARNING, CRITICAL = range(5)  # the display's colours
+GREY, CLAUDE, PC, WARNING, CRITICAL = range(5)  # the display's colours: grey, orange, blue, amber, red
+SESSION_STATES = {"blocked": ("answer", WARNING), "error": ("error", CRITICAL), "done": ("done", PC)}
+TASK_STATES = {"blocked": ("blocked", CRITICAL), "in_review": ("review", WARNING), "in_progress": ("doing", PC),
+               "todo": ("to do", GREY), "backlog": ("backlog", GREY)}
 DAY = 24 * 3600
 
 log = logging.getLogger("crabdash")
@@ -182,9 +195,16 @@ def countdown(seconds):
     return f"{minutes} min" if minutes else "now"
 
 
+def age(seconds):
+    return " ".join(countdown(max(0, seconds)).split()[:2])  # "2 h 14 min" -> "2 h"
+
+
+def clock(timestamp):
+    return time.strftime("%H:%M", time.localtime(timestamp))
+
+
 def moment(timestamp):
-    local = time.localtime(timestamp)
-    return f"{DAYS[local.tm_wday]} {local.tm_hour:02}:{local.tm_min:02}"
+    return f"{DAYS[time.localtime(timestamp).tm_wday]} {clock(timestamp)}"
 
 
 class Claude:
@@ -253,16 +273,140 @@ def delete_old_sessions(folder, now):
             continue
 
 
-# ---------------------------------------------------------------- the line
+# ---------------------------------------------------------------- Herdr and Paperclip
+
+class Unavailable(Exception):
+    """A message for the display. "~" starts the second line."""
+
+
+def herdr_terminals():
+    """All terminals of Herdr's core. This only reads. It does not start Herdr."""
+    try:
+        with open(HERDR, "r+b", buffering=0) as pipe:
+            pipe.write(b'{"jsonrpc":"2.0","id":1,"method":"terminal.list","params":{}}\n')
+            rest = b""
+            while part := pipe.read(65536):
+                *rows, rest = (rest + part).split(b"\n")
+                for answer in map(json.loads, rows):
+                    if answer.get("id") == 1:
+                        return answer["result"]["terminals"]
+    except FileNotFoundError:
+        raise Unavailable("Herdr does not run.") from None
+    except OSError:
+        pass
+    raise Unavailable("Herdr does not answer.")
+
+
+def herdr_sessions():
+    """[(state, time of that state, name)] of this computer's sessions. As in Herdr, "done" ends when you look at it."""
+    sessions = []
+    for terminal in herdr_terminals():
+        status, labels = terminal.get("status") or {}, terminal.get("labels") or {}
+        if "/" in terminal["address"] or terminal["state"] != "live":  # another computer's, or closed
+            continue
+        if status.get("state") == "done" and terminal.get("turn", 0) <= int(labels.get("herdr.seen", 0)):
+            continue
+        tab = labels.get("where", "").partition(" / ")[2]
+        name = tab if tab and not tab.isdigit() else terminal.get("title") or terminal["address"]
+        sessions.append((status.get("state"), terminal.get("status_ms", 0) / 1000, name))
+    return sessions
+
+
+def paperclip_get(settings, path):
+    """One GET. http.client uses no proxy and follows no redirect, so the key goes to this address only."""
+    url = urlsplit(settings["url"])
+    connect = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+    try:
+        with contextlib.closing(connect(url.netloc, timeout=10)) as connection:
+            connection.request("GET", path, headers={"Authorization": "Bearer " + settings["key"]})
+            answer = connection.getresponse()
+            if answer.status in (401, 403):
+                raise Unavailable("Paperclip refuses the key.")
+            if answer.status != 200:
+                raise Unavailable(f"Paperclip: error {answer.status}.")
+            return json.loads(answer.read())
+    except (OSError, ValueError, http.client.HTTPException):
+        raise Unavailable("Paperclip does not answer.") from None
+
+
+def paperclip_tasks(settings=None):
+    """[(state, time of the last change, title)] of all open tasks."""
+    if not settings and not PAPERCLIP.exists():
+        raise Unavailable("No key yet.~Run: python crabdash.py paperclip")
+    settings = settings or json.loads(PAPERCLIP.read_text("utf-8"))
+    path = f"/api/companies/{settings['company']}/issues?view=compact&limit=1000&status={','.join(TASK_STATES)}"
+    return [(task["status"], datetime.fromisoformat(task["updatedAt"]).timestamp(), task["title"])
+            for task in paperclip_get(settings, path)]
+
+
+class List:
+    """A page with rows. It reads only while it shows, in its own thread, so a slow answer never stops the display."""
+    ROWS, FLIP = 5, 10  # rows on one screen, seconds until the next screen
+
+    def __init__(self, name, count, nothing, states, read, every):
+        self.name, self.count, self.nothing = name, count, nothing
+        self.states, self.read, self.every = states, read, every
+        self.thread, self.next_read, self.result = threading.Thread(), 0, (float("-inf"), [], "")
+
+    def refresh(self):
+        order, now = list(self.states), time.time()
+        try:
+            items = [item for item in self.read() if item[0] in self.states]
+            items.sort(key=lambda item: (order.index(item[0]), -item[1]))
+            rows = [(self.states[state][1], name, f"{self.states[state][0]}~{age(now - since)}")
+                    for state, since, name in items]
+            self.result = time.monotonic(), rows, "" if rows else self.nothing
+        except Unavailable as reason:
+            self.result = time.monotonic(), [], str(reason)
+        except Exception as error:
+            log_once(error)
+            self.result = time.monotonic(), [], "Error: see crabdash.log"
+
+    def line(self, shown):
+        """`shown`: for how many seconds this page shows."""
+        now = time.monotonic()
+        if now >= self.next_read and not self.thread.is_alive():
+            self.next_read = now + self.every
+            self.thread = threading.Thread(target=self.refresh, daemon=True)
+            self.thread.start()
+            self.thread.join(0.3)  # mostly enough, so a tap shows new rows at once
+        read_at, rows, message = self.result
+        if now - read_at > 60:
+            rows, message = [], f"Waiting for {self.name}..."
+        screens = max(1, -(-len(rows) // self.ROWS))
+        screen = int(shown // self.FLIP) % screens
+        title = f"{self.name}: {len(rows)} {self.count}" if rows else self.name
+        corner = f"{screen + 1}/{screens}   " if screens > 1 else ""
+        return list_line(title, corner + clock(time.time()), message, rows[screen * self.ROWS:][:self.ROWS])
+
+
+def make_lists():
+    return [List("Herdr", "for you", "No session needs you.", SESSION_STATES, lambda: herdr_sessions(), every=2),
+            List("Paperclip", "open", "No open task.", TASK_STATES, lambda: paperclip_tasks(), every=30)]
+
+
+# ---------------------------------------------------------------- the lines
+
+SIMPLE = str.maketrans("\u2013\u2014\u2018\u2019\u201c\u201d\u00b7\u2022\u2192\u00d7", "--''\"\"-->x")
+
 
 def clean(text, size=23):
-    return "".join(c for c in text if " " <= c <= "~" and c != "|")[:size]
+    """The display's fonts have only ASCII: "Preço" becomes "Preco"."""
+    text = unicodedata.normalize("NFKD", text.translate(SIMPLE))
+    return "".join(c for c in text if " " <= c <= "~" and c != "|").strip()[:size]
+
+
+def list_line(title, corner, message, rows):
+    fields = ["CL1", clean(title), clean(corner, 15), clean(message, 63)]
+    for color, text, note in rows:
+        fields += [str(color), clean(text, 79), clean(note)]
+    return "|".join(fields + ["END"])
 
 
 def line(now, mood, meters):
     local = time.localtime(now)
     date = f"{DAYS[local.tm_wday]} {local.tm_mday} {MONTHS[local.tm_mon - 1]}"
-    fields = ["CD1", clean(f"{local.tm_hour:02}:{local.tm_min:02}", 7), clean(date, 15), str(mood)]
+    fields = ["CD1", clean(clock(now), 7), clean(date, 15), str(mood)]
     for name, load, color, text in meters:
         fields += [clean(name, 7), str(load), str(color), clean(text)]
     return "|".join(fields + ["END"])
@@ -293,14 +437,14 @@ def open_port(device):
 
 
 class Link:
-    """Finds the display and keeps the connection. poll() does one short step each second.
+    """Finds the display and keeps the connection. poll() does one short step and sets `tapped` after a tap.
 
     pyserial's errors are OSErrors, so this class needs no pyserial import.
     """
 
     def __init__(self, list_ports=usb_ports, open_port=open_port, clock=time.monotonic):
         self.list_ports, self.open_port, self.clock = list_ports, open_port, clock
-        self.port, self.device, self.ready, self.next_search = None, "", False, 0
+        self.port, self.device, self.ready, self.tapped, self.next_search = None, "", False, False, 0
         self.tried, self.rejected, self.said = {}, {}, set()
 
     def poll(self):
@@ -310,12 +454,18 @@ class Link:
             if self.port is None and now >= self.next_search:
                 self.search(now)
             if self.ready:
-                self.port.read(4096)  # keep the input buffer empty
+                self.tapped |= "TAP" in self.rows()
             elif self.port:
                 self.handshake(now)
         except OSError as error:
             self.lost(error)
         return self.ready
+
+    def rows(self):
+        """The complete rows that came since the last call."""
+        *rows, rest = (self.text + self.port.read(4096).decode("ascii", errors="ignore")).split("\n")
+        self.text = rest[-100:]
+        return [row.strip() for row in rows]
 
     def send(self, text):
         try:
@@ -337,12 +487,11 @@ class Link:
             except OSError as error:
                 self.say_once(f"{device} does not open", error)
                 continue
-            self.device, self.opened, self.text = device, now, ""
+            self.device, self.opened, self.next_question, self.text = device, now, now, ""
             return
 
     def handshake(self, now):
-        self.text += self.port.read(4096).decode("ascii", errors="ignore")
-        if any(row.startswith("CRABDASH") for row in self.text.splitlines()):
+        if any(row.startswith("CRABDASH") for row in self.rows()):
             self.ready = True
             self.said.clear()
             log.info("connected: %s", self.device)
@@ -350,7 +499,8 @@ class Link:
             self.say_once(f"{self.device} is not a CrabDash display")
             self.rejected[self.device] = now + 30
             self.close()
-        else:
+        elif now >= self.next_question:
+            self.next_question = now + 1
             self.port.write(b"?\n")
 
     def lost(self, error):
@@ -377,6 +527,17 @@ class Link:
 
 # ---------------------------------------------------------------- commands
 
+known_errors = set()
+
+
+def log_once(error):
+    """The display must continue, so an error goes to the log. Each kind of error once a day."""
+    kind = (type(error), traceback.extract_tb(error.__traceback__)[-1].lineno)
+    if kind not in known_errors:
+        known_errors.add(kind)
+        log.error("unexpected error", exc_info=error)
+
+
 def is_running():
     handle = kernel32.OpenMutexW(0x00100000, False, MUTEX)  # SYNCHRONIZE
     if handle:
@@ -396,23 +557,27 @@ def run():
     log.addHandler(handler)
     log.setLevel(logging.INFO)
 
-    claude, metrics, link = Claude(), Metrics(), Link()
-    next_cleanup, known_errors, wait = 0, set(), 0
-    while kernel32.WaitForSingleObject(stop_event, wait) != 0:  # 0: `stop` set the event
-        start = time.monotonic()
+    claude, metrics, link, lists = Claude(), Metrics(), Link(), make_lists()
+    page, since, dashboard, next_line, next_cleanup = 0, 0, "", 0, 0  # page 0 is the dashboard
+    while kernel32.WaitForSingleObject(stop_event, 50) != 0:  # 0: `stop` set the event. 50 ms: a tap must feel quick
+        now = time.monotonic()
         try:
-            if start >= next_cleanup:
-                next_cleanup = start + DAY
+            if now >= next_cleanup:
+                next_cleanup = now + DAY
                 known_errors.clear()
                 delete_old_sessions(SESSIONS, time.time())
-            if link.poll():
-                link.send(current_line(claude, metrics))
-        except Exception as error:  # the display must continue; log each kind of error once a day
-            kind = (type(error), traceback.extract_tb(error.__traceback__)[-1].lineno)
-            if kind not in known_errors:
-                known_errors.add(kind)
-                log.exception("unexpected error")
-        wait = max(100, int(1000 - 1000 * (time.monotonic() - start)))
+            ready = link.poll()
+            tapped, link.tapped = link.tapped, False
+            if tapped:
+                page, since = (page + 1) % (1 + len(lists)), now
+            if not ready or now < next_line and not tapped:
+                continue
+            if now >= next_line:  # also while a list shows, because the load is the mean since the last call
+                next_line = now + 1
+                dashboard = current_line(claude, metrics)
+            link.send(lists[page - 1].line(now - since) if page else dashboard)
+        except Exception as error:
+            log_once(error)
     link.close()
 
 
@@ -420,6 +585,10 @@ def once():
     metrics = Metrics()
     time.sleep(1)
     print(current_line(Claude(), metrics))
+    for page in make_lists():
+        page.line(0)
+        page.thread.join(15)
+        print(page.line(0))
 
 
 def stop():
@@ -476,6 +645,21 @@ def set_status_line(path, add):
     print("Status line:", "added to" if add else "removed from", "settings.json.")
 
 
+def paperclip():
+    """Asks for Paperclip's address and an API key, checks both, then saves them in PAPERCLIP."""
+    local = "http://127.0.0.1:3100"
+    settings = {"url": input(f"Paperclip's address (Enter = {local}): ").strip() or local,
+                "key": getpass.getpass("API key (it stays hidden): ").strip()}
+    try:
+        settings["company"] = paperclip_get(settings, "/api/agents/me")["companyId"]
+        tasks = paperclip_tasks(settings)
+    except Unavailable as reason:
+        sys.exit(f"{reason} Nothing saved.")
+    DATA.mkdir(parents=True, exist_ok=True)
+    PAPERCLIP.write_text(json.dumps(settings), "utf-8")
+    print(f"Saved. Open tasks: {len(tasks)}.")
+
+
 def install():
     if not PYTHONW.exists():
         sys.exit("First make the venv in this folder: python -m venv .venv, then "
@@ -508,7 +692,8 @@ def uninstall():
 
 
 if __name__ == "__main__":
-    commands = {"run": run, "once": once, "start": start, "stop": stop, "install": install, "uninstall": uninstall}
+    commands = {"run": run, "once": once, "start": start, "stop": stop, "install": install, "uninstall": uninstall,
+                "paperclip": paperclip}
     command = commands.get(sys.argv[1] if len(sys.argv) > 1 else "run")
     if len(sys.argv) > 2 or not command:
         sys.exit(__doc__)

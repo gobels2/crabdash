@@ -1,15 +1,18 @@
 # CrabDash: how it works
 
-A small desk display for a Windows laptop. One screen shows Claude's usage limits (5-hour and weekly) and the
-PC's load (CPU, RAM, GPU, disk). It runs on the "Cheap Yellow Display" (ESP32-2432S028R, 2.8", 320×240), over the
-USB cable. It needs no Wi-Fi and no password.
+A small desk display for a Windows laptop. It runs on the "Cheap Yellow Display" (ESP32-2432S028R, 2.8", 320×240),
+over the USB cable. It needs no Wi-Fi and no password. It has three pages, and a tap shows the next one:
+
+1. Claude's usage limits (5-hour and weekly) and the PC's load (CPU, RAM, GPU, disk).
+2. [Herdr](#where-the-herdr-list-comes-from): this computer's Claude Code sessions that need an answer or are done.
+3. [Paperclip](#where-the-paperclip-list-comes-from): all open tasks.
 
 ## Why a new, small firmware in a ClawPal fork
 
 | Way | Trade-off | Decision |
 |---|---|---|
 | Port ClawPal's whole firmware | It needs an ESP32-S3 with PSRAM. This board has 520 KB of RAM, no PSRAM and 4 MB of flash. | No |
-| Small firmware with ClawPal's colours and crab | One screen, no Wi-Fi, no settings page. | **Yes** |
+| Small firmware with ClawPal's colours and crab | Two layouts (dashboard and list), no Wi-Fi, no settings page. | **Yes** |
 | Draw everything on the PC and stream pictures | About 150 KB for each picture is too slow over USB serial. | No |
 
 Everything new is in `crabdash/`. The rest of this repository is ClawPal, unchanged, so that its updates still merge.
@@ -19,21 +22,22 @@ The crab is ClawPal's file `firmware/main/assets/buddy_mascot.c`.
 
 ```
 crabdash/firmware/   PlatformIO project (Arduino, LovyanGFX, LVGL 8.4)
-  src/dash.h         the model and the three functions that both the display and the simulator use
-  src/dash_ui.c      reads one line, draws the screen
+  src/dash.h         the two models and the functions that both the display and the simulator use
+  src/dash_ui.c      reads one line, draws the dashboard or a list
   src/main.cpp       display, touch, USB serial
 crabdash/sim/        the same screen on the PC: checks the layout, saves PNG files (zig cc)
 crabdash/pc/         the PC program (Python)
-  crabdash.py        reads the PC and Claude, sends one line each second
+  crabdash.py        reads the PC, Claude, Herdr and Paperclip, sends one line each second
   statusline.py      Claude Code's status line: saves the limits that Claude Code gives it
 ```
 
-The display is simple on purpose. The PC program makes each name, text and colour, so a change of these needs no new
-firmware.
+The display is simple on purpose. The PC program makes each name, text and colour, and it knows which page shows. So a
+change of these, or one more list, needs no new firmware.
 
-## The line (PC to display)
+## The lines (PC to display)
 
-115200 baud, 8N1, ASCII, one line each second, `|` between the fields, `\n` at the end, 255 bytes or fewer:
+115200 baud, 8N1, ASCII, one line each second, `|` between the fields, `\n` at the end, 700 bytes or fewer. The display
+shows the page of the line that it gets. The dashboard:
 
 ```
 CD1|15:42|Sun 27 Dec|1|Claude|18|1|resets~Fri 21:00|Week|26|0|ends in~5 d 5 h|CPU|48|2|3.9 GHz|RAM|82|2|2.8 GB free|GPU|12|2|3D|Disk|3|2|37 GB free|END
@@ -50,20 +54,57 @@ CD1|15:42|Sun 27 Dec|1|Claude|18|1|resets~Fri 21:00|Week|26|0|ends in~5 d 5 h|CP
 
 Colours: `0` grey, `1` Claude's orange, `2` blue, `3` amber, `4` red. In the text of a ring, `~` starts the second line.
 
-The display ignores a line with another start, another end or fewer fields. Mood 3 comes before mood 2, and mood 2
-before mood 1.
+Mood 3 comes before mood 2, and mood 2 before mood 1.
 
-## The answer (display to PC)
+A list:
 
-The display sends `CRABDASH 1\n` when it starts, and each time it reads `?\n`. The PC program sends data only to a
-port that gave this answer.
+```
+CL1|Herdr: 2 for you|15:42||3|LOGIN PAGE|answer~2 min|2|Weekly report|done~14 min|END
+```
+
+| Field | Content |
+|---|---|
+| 0 | `CL1` |
+| 1 | title (23 bytes or fewer) |
+| 2 | the right corner: the clock, and `1/3` before it when the list has more screens (15 bytes or fewer) |
+| 3 | message in the middle when there are no rows, `~` starts the second line (63 bytes or fewer) |
+| 4 to 18 | up to five rows with three fields each: colour, text (79 bytes or fewer), note with two lines (23 bytes or fewer) |
+| last | `END` |
+
+The display ignores a line with another start, another end or a wrong number of fields.
+
+## The answers (display to PC)
+
+- `CRABDASH 1\n` when the display starts, and each time it reads `?\n`. The PC program sends data only to a port that
+  gave this answer.
+- `TAP\n` after a short touch. The PC program sends the next page at once.
 
 ## What the display does by itself
 
 - No good line for 10 s: "Waiting for the PC", the crab sleeps, and the light goes to its lowest level.
 - No good line for 5 min: the light goes off. The next good line turns it on.
-- A tap changes the brightness (100 %, 50 %, 15 %). A touch of 1.5 s turns the picture upside down. The display
-  remembers both.
+- A touch of 1.5 s changes the brightness (100 %, 50 %, 15 %). A touch of 6 s turns the picture upside down. The
+  display remembers both.
+
+## The two lists
+
+A list with more than five rows shows the next five each 10 s. A tap always goes to the next page. The PC program reads
+a list only while its page shows, in a second thread, so a slow answer does not stop the display.
+
+### Where the Herdr list comes from
+
+Herdr's core answers `terminal.list` on its named pipe. The program only reads, and it does not start Herdr. The list has
+the sessions of this computer that Herdr marks: first the ones that wait for an answer or stopped with an error, then the
+ones that are done. As in Herdr, "done" goes away when you look at the session. The name is the name of the tab. A tab
+with only a number shows the title of its session.
+
+### Where the Paperclip list comes from
+
+Paperclip's API gives the tasks with the status `blocked`, `in_review`, `in_progress`, `todo` and `backlog`, in this
+order, each time the last changed task first. It needs an API key. Make one on Paperclip's page of an agent ("API Keys"),
+then run `python crabdash.py paperclip` and paste it. The key goes to `%LOCALAPPDATA%\crabdash\paperclip.json`, and from
+there only to the address that you gave. Paperclip has no key that can only read, but the program sends only two GET
+requests: `/api/agents/me` and the list of the tasks. Delete the file to remove the key from this computer.
 
 ## The two rings
 
