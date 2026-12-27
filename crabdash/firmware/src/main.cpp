@@ -15,7 +15,59 @@ static const uint8_t LIGHT[] = {255, 128, 38};                     // 100 %, 50 
 static const uint8_t LIGHT_AWAY = 26;
 static const uint32_t TAP_MS = 40, HOLD_MS = 1500;
 
-static LGFX lcd;
+// Boards with two USB connectors can have an ST7789 that never tells its ID (forum.arduino.cc/t/1407350, post 10).
+// LovyanGFX then finds no board, and the screen would stay black. These are the settings for that panel.
+struct Display : LGFX {
+    bool init_st7789()
+    {
+        static lgfx::Bus_SPI bus;
+        static lgfx::Panel_ST7789 panel;
+        static lgfx::Light_PWM backlight;
+        static lgfx::Touch_XPT2046 touch;
+
+        auto b = bus.config();
+        b.spi_host = HSPI_HOST;
+        b.freq_write = 40000000;
+        b.dma_channel = SPI_DMA_CH_AUTO;
+        b.pin_sclk = 14;
+        b.pin_mosi = 13;
+        b.pin_miso = 12;
+        b.pin_dc = 2;
+        bus.config(b);
+        panel.setBus(&bus);
+
+        auto p = panel.config();
+        p.pin_cs = 15;
+        p.bus_shared = false;
+        panel.config(p);
+
+        auto l = backlight.config();
+        l.pin_bl = 21;
+        l.freq = 12000;
+        l.pwm_channel = 7;
+        backlight.config(l);
+        panel.setLight(&backlight);
+
+        auto t = touch.config();
+        t.x_min = 300;
+        t.x_max = 3900;
+        t.y_min = 3700;
+        t.y_max = 200;
+        t.bus_shared = false;
+        t.spi_host = -1; // software SPI
+        t.pin_sclk = 25;
+        t.pin_mosi = 32;
+        t.pin_miso = 39;
+        t.pin_cs = 33;
+        touch.config(t);
+        panel.setTouch(&touch);
+
+        setPanel(&panel);
+        return LGFX_Device::init_impl(true, true);
+    }
+};
+
+static Display lcd;
 static Preferences saved;
 static uint8_t light;
 static bool flipped;
@@ -106,9 +158,12 @@ void setup()
     flipped = saved.getBool("flipped", false);
 
     bool found = lcd.init();
+    if (!found) lcd.init_st7789();
     lcd.setRotation(flipped ? 3 : 1);
     lcd.fillScreen(TFT_BLACK);
-    Serial.printf("\ndisplay %s, board %d, %dx%d\n", found ? "found" : "NOT found", (int)lcd.getBoard(), (int)lcd.width(), (int)lcd.height());
+    // The ID: 000000 = ILI9341, 528585 = ST7789
+    Serial.printf("\ndisplay: %s, ID %06x, %dx%d\n", found ? "found" : "no answer, so ST7789",
+                  (unsigned)lcd.panel()->readCommand(0x04, 0, 3), (int)lcd.width(), (int)lcd.height());
 
     lv_init();
     lv_disp_draw_buf_init(&draw_buffer, buffer, NULL, W * 24);

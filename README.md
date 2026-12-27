@@ -23,7 +23,8 @@ You need Windows, [Python 3.12](https://www.python.org/) or newer, [PlatformIO](
 with a Pro, Max or Ultra plan.
 
 1. Connect the board with a USB **data** cable. Many of these boards do not work with a USB-C to USB-C cable: use a USB-A
-   port. Windows must show a new COM port (driver: CH340).
+   port. Windows must show a new COM port (driver: CH340). If the screen lights but no port appears, the cable carries
+   only power.
 2. Flash the board (replace COM5 with your port):
 
    ```powershell
