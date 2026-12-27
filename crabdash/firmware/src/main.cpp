@@ -1,7 +1,7 @@
 // CrabDash on the "Cheap Yellow Display": screen, touch and USB serial. The picture is in dash_ui.c.
 #include <Arduino.h>
 #include <Preferences.h>
-// LovyanGFX reads the display chip and selects the board: 2432S028R with ILI9341 or ST7789, or Guition's 2432W328C.
+// LovyanGFX reads the display chip and selects the board: 2432S028R (ILI9341 or ST7789) or Guition's 2432W328C.
 #define LGFX_ESP32_2432S028
 #define LGFX_ESP32_2432W328
 #include <LovyanGFX.hpp>
@@ -15,13 +15,25 @@ static const uint8_t LIGHT[] = {255, 128, 38};                     // 100 %, 50 
 static const uint8_t LIGHT_AWAY = 26;
 static const uint32_t TAP_MS = 40, HOLD_MS = 1500;
 
-// Boards with two USB connectors can have an ST7789 that never tells its ID (forum.arduino.cc/t/1407350, post 10).
-// LovyanGFX then finds no board, and the screen would stay black. These are the settings for that panel.
+// The board with two USB connectors has an ST7789 that LovyanGFX does not know. One type has the ID 00 81 B3, and
+// LovyanGFX takes it for an ILI9341. Another type never tells its ID (forum.arduino.cc/t/1407350, post 10).
+// The settings are those of the board's factory demo: the chip's own defaults, no inversion, RGB order.
+static const uint32_t ST7789_ID = 0xB38100;
+
+struct PanelST7789 : lgfx::Panel_ST7789 {
+    const uint8_t *getInitCommands(uint8_t list) const override
+    {
+        static constexpr uint8_t start[] = {CMD_SWRESET, CMD_INIT_DELAY, 150, CMD_SLPOUT, CMD_INIT_DELAY, 120,
+                                            CMD_NORON, 0, CMD_DISPON, 0, 0xFF, 0xFF};
+        return list ? nullptr : start;
+    }
+};
+
 struct Display : LGFX {
     bool init_st7789()
     {
         static lgfx::Bus_SPI bus;
-        static lgfx::Panel_ST7789 panel;
+        static PanelST7789 panel;
         static lgfx::Light_PWM backlight;
         static lgfx::Touch_XPT2046 touch;
 
@@ -38,6 +50,7 @@ struct Display : LGFX {
 
         auto p = panel.config();
         p.pin_cs = 15;
+        p.rgb_order = true;
         p.bus_shared = false;
         panel.config(p);
 
@@ -157,13 +170,17 @@ void setup()
     light = saved.getUChar("light", 0) % sizeof LIGHT;
     flipped = saved.getBool("flipped", false);
 
-    bool found = lcd.init();
-    if (!found) lcd.init_st7789();
+    bool known = lcd.init();
+    uint32_t id = known ? lcd.panel()->readCommand(0x04, 1, 3) : 0;
+    if (id == ST7789_ID) {
+        lcd.releaseBus();
+        known = false;
+    }
+    if (!known) lcd.init_st7789();
     lcd.setRotation(flipped ? 3 : 1);
     lcd.fillScreen(TFT_BLACK);
-    // The ID: 000000 = ILI9341, 528585 = ST7789
-    Serial.printf("\ndisplay: %s, ID %06x, %dx%d\n", found ? "found" : "no answer, so ST7789",
-                  (unsigned)lcd.panel()->readCommand(0x04, 0, 3), (int)lcd.width(), (int)lcd.height());
+    Serial.printf("\ndisplay: %s, ID %06x, %dx%d\n", known ? "LovyanGFX's settings" : "ST7789, own settings", (unsigned)id,
+                  (int)lcd.width(), (int)lcd.height());
 
     lv_init();
     lv_disp_draw_buf_init(&draw_buffer, buffer, NULL, W * 24);
