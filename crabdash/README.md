@@ -28,14 +28,15 @@ crabdash/pc/         the PC program (Python)
   statusline.py      Claude Code's status line: saves the limits that Claude Code gives it
 ```
 
-The display is simple on purpose: the PC program makes every text, so a new text needs no new firmware.
+The display is simple on purpose. The PC program makes each name, text and colour, so a change of these needs no new
+firmware.
 
 ## The line (PC to display)
 
-115200 baud, 8N1, ASCII, one line each second, `|` between the fields, `\n` at the end, 200 bytes or fewer:
+115200 baud, 8N1, ASCII, one line each second, `|` between the fields, `\n` at the end, 255 bytes or fewer:
 
 ```
-CD1|15:42|Sun 27 Dec|1|36|2 h 14 min|51|Thu 09:00|48|3.9 GHz|82|2.8 GB free|12|3D|3|37 GB free|END
+CD1|15:42|Sun 27 Dec|1|Claude|18|1|resets~Fri 21:00|Week|26|0|ends in~5 d 5 h|CPU|48|2|3.9 GHz|RAM|82|2|2.8 GB free|GPU|12|2|3D|Disk|3|2|37 GB free|END
 ```
 
 | Field | Content |
@@ -44,8 +45,10 @@ CD1|15:42|Sun 27 Dec|1|36|2 h 14 min|51|Thu 09:00|48|3.9 GHz|82|2.8 GB free|12|3
 | 1 | clock, `HH:MM` |
 | 2 | date, `Sun 27 Dec` |
 | 3 | mood: `0` idle, `1` Claude answered in the last 90 s, `2` a Claude window is at 90 % or more, `3` no Claude data from the last 30 min |
-| 4 to 15 | six meters, each one a percentage (`0` to `100`, `-1` = no data) and a text of 23 bytes or fewer. Order: Claude 5-hour, Claude weekly, CPU, RAM, GPU, disk |
-| 16 | `END` |
+| 4 to 27 | six meters with four fields each: name (7 bytes or fewer), percentage (`0` to `100`, `-1` = no data), colour, text (23 bytes or fewer). First the two rings, then the four bars |
+| 28 | `END` |
+
+Colours: `0` grey, `1` Claude's orange, `2` blue, `3` amber, `4` red. In the text of a ring, `~` starts the second line.
 
 The display ignores a line with another start, another end or fewer fields. Mood 3 comes before mood 2, and mood 2
 before mood 1.
@@ -61,7 +64,13 @@ port that gave this answer.
 - No good line for 5 min: the light goes off. The next good line turns it on.
 - A tap changes the brightness (100 %, 50 %, 15 %). A touch of 1.5 s turns the picture upside down. The display
   remembers both.
-- A meter is amber from 85 % and red from 95 %.
+
+## The two rings
+
+- A plan with a weekly limit only: the first ring is Claude's use of this week, the second ring (grey) is how much of
+  the week is gone. The first number is higher than the second one: you use Claude faster than the week goes.
+- A plan with both limits: the first ring is the 5-hour limit, the second one is the weekly limit.
+- A meter is amber from 85 % and red from 95 %. A Claude ring is grey when its number is older than 30 min.
 
 ## Where the Claude numbers come from
 

@@ -6,14 +6,17 @@
 extern "C" {
 #endif
 
-#define DASH_LINE_MAX 200 /* bytes of one line, without the line end */
+#define DASH_LINE_MAX 255 /* bytes of one line, without the line end */
 
-enum { DASH_5H, DASH_WEEK, DASH_CPU, DASH_RAM, DASH_GPU, DASH_DISK, DASH_METERS };
+enum { DASH_RINGS = 2, DASH_METERS = 6 }; /* two rings, then four bars */
+enum { DASH_GREY, DASH_CLAUDE, DASH_PC, DASH_WARNING, DASH_CRITICAL, DASH_COLORS };
 enum { DASH_IDLE, DASH_WORKING, DASH_ALERT, DASH_NO_NEWS, DASH_MOODS };
 
 typedef struct {
+    char name[8];
     int pct; /* 0 to 100, -1 = no data */
-    char text[24];
+    int color;
+    char text[24]; /* for a ring: two lines */
 } dash_meter_t;
 
 typedef struct {

@@ -87,19 +87,19 @@ static void check_layout(const char *scene)
 int main(int argc, char **argv)
 {
     static const struct { const char *name, *line; } scenes[] = {
-        {"working", "CD1|15:42|Sun 27 Dec|1|36|2 h 14 min|51|Thu 09:00|48|3.9 GHz|82|2.8 GB free|12|3D|3|37 GB free|END"},
-        {"idle", "CD1|08:05|Mon 4 Jan|0|7|4 h 51 min|0|Mon 11:00|4|0.9 GHz|61|6.1 GB free|0||0|37 GB free|END"},
-        {"alert", "CD1|23:59|Wed 30 Sep|2|100|4 h 59 min|96|23 h 59 min|100|4.4 GHz|97|0.4 GB free|88|Video|100|1.2 TB free|END"},
-        {"no_news", "CD1|20:20|Sat 26 Dec|3|62|now|88|Wed 20:00|100|4.4 GHz|100|0.1 GB free|100|Compute|100|1.2 TB free|END"},
-        {"no_claude", "CD1|11:11|Fri 1 Jan|3|-1|no data yet|-1|no data yet|21|2.0 GHz|70|4.7 GB free|-1||-1||END"},
+        {"working", "CD1|15:42|Sun 27 Dec|1|Claude|18|1|resets~Fri 21:00|Week|26|0|ends in~5 d 5 h|CPU|48|2|3.9 GHz|RAM|82|2|2.8 GB free|GPU|12|2|3D|Disk|3|2|37 GB free|END"},
+        {"two_limits", "CD1|08:05|Mon 4 Jan|0|5-hour|7|1|resets~4 h 51 min|Weekly|0|1|resets~Mon 11:00|CPU|4|2|0.9 GHz|RAM|61|2|6.1 GB free|GPU|0|2||Disk|0|2|37 GB free|END"},
+        {"alert", "CD1|23:59|Wed 30 Sep|2|5-hour|100|4|resets~4 h 59 min|Weekly|96|4|resets~Wed 23:59|CPU|100|4|4.4 GHz|RAM|97|4|0.4 GB free|GPU|88|3|Compute|Disk|100|4|1.2 TB free|END"},
+        {"no_news", "CD1|20:20|Sat 26 Dec|3|Claude|88|0|resets~Wed 20:00|Week|100|0|ends in~23 h 59 min|CPU|100|4|4.4 GHz|RAM|100|4|0.1 GB free|GPU|100|4|Video|Disk|100|4|1.2 TB free|END"},
+        {"no_claude", "CD1|11:11|Fri 1 Jan|3|Claude|-1|0|~no data yet|Week|-1|0|~no data yet|CPU|21|2|2.0 GHz|RAM|70|2|4.7 GB free|GPU|-1|2||Disk|-1|2||END"},
     };
     static const char *bad[] = {
         "", "END", "CRABDASH 1",
-        "CD2|15:42|Sun 27 Dec|1|36|a|51|b|48|c|82|d|12|e|3|f|END",
-        "CD1|15:42|Sun 27 Dec|1|36|a|51|b|48|c|82|d|12|e|3|END",
-        "CD1|15:42|Sun 27 Dec|1|36|a|51|b|48|c|82|d|12|e|3|f",
-        "CD1|15:42|Sun 27 Dec|1|36|a|51|b|48|c|82|d|12|e|3|f|END|END",
-        "|15:42|Sun 27 Dec|1|36|a|51|b|48|c|82|d|12|e|3|f|END",
+        "CD2|15:42|Sun 27 Dec|1|a|1|1|b|c|2|1|d|e|3|2|f|g|4|2|h|i|5|2|j|k|6|2|l|END",
+        "CD1|15:42|Sun 27 Dec|1|a|1|1|b|c|2|1|d|e|3|2|f|g|4|2|h|i|5|2|j|k|6|2|END",
+        "CD1|15:42|Sun 27 Dec|1|a|1|1|b|c|2|1|d|e|3|2|f|g|4|2|h|i|5|2|j|k|6|2|l",
+        "CD1|15:42|Sun 27 Dec|1|a|1|1|b|c|2|1|d|e|3|2|f|g|4|2|h|i|5|2|j|k|6|2|l|END|END",
+        "|15:42|Sun 27 Dec|1|a|1|1|b|c|2|1|d|e|3|2|f|g|4|2|h|i|5|2|j|k|6|2|l|END",
     };
     const char *dir = argc > 1 ? argv[1] : ".";
     static lv_color_t buf[W * 24]; /* the same strip size as the display */
@@ -141,9 +141,10 @@ int main(int argc, char **argv)
     longline[sizeof longline - 1] = 0;
     check(!dash_parse(longline, &model), "bad line accepted", "too long");
     check(!memcmp(&before, &model, sizeof model), "a bad line changed the model", "");
-    dash_parse("CD1|123456789|1234567890123456789|9|999|123456789012345678901234567890|-7|x|a|b|82|d|12|e|3|f|END", &model);
-    check(!strcmp(model.clock, "1234567") && model.mood == DASH_MOODS - 1 && model.meter[0].pct == 100 && model.meter[1].pct == -1 &&
-          strlen(model.meter[0].text) == 23 && model.meter[2].pct == 0, "limits", "long or wild fields");
+    dash_parse("CD1|123456789|1234567890123456789|9|12345678901|999|77|123456789012345678901234567890|c|-7|-1|d|e|x|2|f|g|4|2|h|i|5|2|j|k|6|2|l|END", &model);
+    check(!strcmp(model.clock, "1234567") && model.mood == DASH_MOODS - 1 && !strcmp(model.meter[0].name, "1234567") &&
+          model.meter[0].pct == 100 && model.meter[0].color == DASH_COLORS - 1 && strlen(model.meter[0].text) == 23 &&
+          model.meter[1].pct == -1 && model.meter[1].color == 0 && model.meter[2].pct == 0, "limits", "long or wild fields");
     puts(failures ? "FAILED" : "PASS");
     return failures != 0;
 }

@@ -1,15 +1,16 @@
 # CrabDash
 
-A small desk display for a Windows laptop. One look shows how much of your Claude limits is used and how busy the PC
-is: CPU, RAM, GPU and disk.
+A small desk display for a Windows laptop. One look shows how much of your Claude limit is used, how much of the week is
+gone, and how busy the PC is: CPU, RAM, GPU and disk.
 
-<img src="crabdash/screen.png" width="480" alt="The CrabDash screen: two rings with Claude's 5-hour and weekly usage, a pixel crab that types, the clock, and four bars for CPU, RAM, GPU and disk.">
+<img src="crabdash/screen.png" width="480" alt="The CrabDash screen: two rings with Claude's weekly usage and the part of the week that is gone, a pixel crab that types, the clock, and four bars for CPU, RAM, GPU and disk.">
 
 - **Hardware:** the "Cheap Yellow Display" (ESP32-2432S028R, 2.8", 320×240), about 10 to 15 dollars. One USB data cable.
 - **No Wi-Fi, no account, no login token.** The PC sends one line of text each second over USB. The Claude numbers
   come from Claude Code's own status line.
 - **The crab tells you more:** it types while Claude answers, it stands in the rain when a limit is at 90 % or more,
   and it sleeps when there is no news from Claude for 30 minutes.
+- **It fits your plan:** with a 5-hour limit, the rings show the 5-hour and the weekly limit.
 
 CrabDash is a fork. It is **based on [ClawPal](https://github.com/Kaayoos/clawpal) by
 [MinimalPulse](https://minimalpulse.com/)** and is independently maintained by [gobels2](https://github.com/gobels2).

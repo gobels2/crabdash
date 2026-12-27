@@ -27,14 +27,13 @@ class TempFolder(unittest.TestCase):
 class Texts(unittest.TestCase):
     def test_countdown(self):
         for seconds, text in ((0, "now"), (59, "now"), (60, "1 min"), (14 * 60, "14 min"), (3599, "59 min"),
-                              (3600, "1 h 0 min"), (2 * HOUR + 14 * 60 + 59, "2 h 14 min")):
+                              (3600, "1 h 0 min"), (2 * HOUR + 14 * 60 + 59, "2 h 14 min"),
+                              (DAY - 1, "23 h 59 min"), (DAY, "1 d 0 h"), (5 * DAY + 5 * HOUR + 3599, "5 d 5 h")):
             self.assertEqual(crabdash.countdown(seconds), text)
 
-    def test_weekly(self):
-        self.assertEqual(crabdash.weekly_text(NOW + DAY - 1, NOW), "23 h 59 min")
-        self.assertEqual(crabdash.weekly_text(NOW + DAY, NOW), "Mon 15:42")
-        thursday = time.mktime((2026, 12, 31, 9, 0, 0, 0, 0, -1))
-        self.assertEqual(crabdash.weekly_text(thursday, NOW), "Thu 09:00")
+    def test_moment(self):
+        self.assertEqual(crabdash.moment(NOW), "Sun 15:42")
+        self.assertEqual(crabdash.moment(time.mktime((2026, 12, 31, 9, 0, 0, 0, 0, -1))), "Thu 09:00")
 
     def test_free_disk(self):
         self.assertEqual(crabdash.free_disk_text(37.2 * crabdash.GIB), "37 GB free")
@@ -44,17 +43,19 @@ class Texts(unittest.TestCase):
 
 class Line(unittest.TestCase):
     def test_example_from_the_readme(self):
-        meters = [(36, "2 h 14 min"), (51, "Thu 09:00"), (48, "3.9 GHz"), (82, "2.8 GB free"), (12, "3D"),
-                  (3, "37 GB free")]
-        self.assertEqual(crabdash.line(NOW, 1, meters), "CD1|15:42|Sun 27 Dec|1|36|2 h 14 min|51|Thu 09:00|48|"
-                                                        "3.9 GHz|82|2.8 GB free|12|3D|3|37 GB free|END")
+        meters = [("Claude", 18, 1, "resets~Fri 21:00"), ("Week", 26, 0, "ends in~5 d 5 h"), ("CPU", 48, 2, "3.9 GHz"),
+                  ("RAM", 82, 2, "2.8 GB free"), ("GPU", 12, 2, "3D"), ("Disk", 3, 2, "37 GB free")]
+        text = crabdash.line(NOW, 1, meters)
+        self.assertEqual(text, "CD1|15:42|Sun 27 Dec|1|Claude|18|1|resets~Fri 21:00|Week|26|0|ends in~5 d 5 h|"
+                               "CPU|48|2|3.9 GHz|RAM|82|2|2.8 GB free|GPU|12|2|3D|Disk|3|2|37 GB free|END")
+        self.assertIn(text, (crabdash.HERE.parent / "README.md").read_text("utf-8"))
 
-    def test_bad_text_keeps_17_fields(self):
-        text = crabdash.line(NOW, 0, [(100, "a|b\r\nç" + "x" * 40)] * 6)
-        self.assertEqual(len(text.split("|")), 17)
-        self.assertEqual(text.split("|")[5], "ab" + "x" * 21)
+    def test_bad_text_keeps_29_fields(self):
+        text = crabdash.line(NOW, 0, [("|\nname 12345", 100, 4, "a|b\r\nç" + "x" * 40)] * 6)
+        self.assertEqual(len(text.split("|")), 29)
+        self.assertEqual(text.split("|")[4:8], ["name 12", "100", "4", "ab" + "x" * 21])
         self.assertTrue(text.isascii() and text.isprintable())
-        self.assertLessEqual(len(text) + 1, 200)
+        self.assertLessEqual(len(text), 255)
 
 
 class ClaudeNumbers(TempFolder):
@@ -66,17 +67,27 @@ class ClaudeNumbers(TempFolder):
         return crabdash.Claude(self.folder).read(NOW)
 
     def test_no_data(self):
-        nothing = (3, [(-1, "no data yet"), (-1, "no data yet")])
+        nothing = (3, [("Claude", -1, 0, "~no data yet"), ("Week", -1, 0, "~no data yet")])
         self.assertEqual(self.read(), nothing)
         self.assertEqual(crabdash.Claude(self.folder / "missing").read(NOW), nothing)
 
     def test_newest_open_window_wins(self):
-        self.session("old", NOW - 500, five_hour=(10, NOW + HOUR), seven_day=(51.4, NOW + 2 * HOUR))
+        self.session("old", NOW - 500, five_hour=(10, NOW + HOUR), seven_day=(86.4, NOW + DAY))
         self.session("new", NOW - 100, five_hour=(36.2, NOW + HOUR))
         self.session("expired", NOW - 10, five_hour=(99, NOW - 1), seven_day=(99, NOW))
         (self.folder / "corrupt.json").write_text('{"ts": 1')
         (self.folder / "wrong.json").write_text('{"ts": 1e12, "five_hour": {"used": "x", "resets_at": null}}')
-        self.assertEqual(self.read(), (1, [(36, "1 h 0 min"), (51, "2 h 0 min")]))
+        self.assertEqual(self.read(), (1, [("5-hour", 36, 1, "resets~1 h 0 min"), ("Weekly", 86, 3, "resets~Mon 15:42")]))
+
+    def test_plan_without_a_5_hour_limit(self):
+        self.session("a", NOW - 100, seven_day=(18, NOW + 5 * DAY + 5.3 * HOUR))
+        self.assertEqual(self.read(), (0, [("Claude", 18, 1, "resets~Fri 21:00"), ("Week", 25, 0, "ends in~5 d 5 h")]))
+        self.session("a", NOW - 1801, seven_day=(99, NOW + 60))  # old numbers: no Claude colour, no alarm
+        self.assertEqual(self.read(), (3, [("Claude", 99, 0, "resets~Sun 15:43"), ("Week", 100, 0, "ends in~1 min")]))
+
+    def test_5_hour_limit_only(self):
+        self.session("a", NOW, five_hour=(95, NOW + HOUR))
+        self.assertEqual(self.read(), (2, [("5-hour", 95, 4, "resets~1 h 0 min"), ("Weekly", -1, 0, "~no data yet")]))
 
     def test_moods(self):
         for age, used, mood in ((90, 50, 1), (91, 50, 0), (1800, 50, 0), (1801, 50, 3),
@@ -93,7 +104,7 @@ class ClaudeNumbers(TempFolder):
         self.assertIs(claude.sessions, first)
         self.session("new", NOW + 1, five_hour=(20, NOW + HOUR))
         os.replace(self.folder / "new.json", self.folder / "a.json")
-        self.assertEqual(claude.read(NOW)[1][0][0], 20)
+        self.assertEqual(claude.read(NOW)[1][0][1], 20)
 
     def test_old_files_go_away(self):
         for name, age in (("old", 9), ("new", 7)):
@@ -138,12 +149,12 @@ class StatusLine(TempFolder):
     def test_writes_only_after_a_new_answer(self):
         folder = self.folder / "crabdash" / "sessions"
         self.assertEqual(self.answer(36.2, 100), "5h 36% · week 51% · context 43%\n")
-        self.assertEqual(crabdash.Claude(folder).read(time.time())[1][0], (36, "1 h 0 min"))
+        self.assertEqual(crabdash.Claude(folder).read(time.time())[1][0], ("5-hour", 36, 1, "resets~1 h 0 min"))
         first = (folder / "abc-1.json").read_text()
         self.answer(99, 100)
         self.assertEqual((folder / "abc-1.json").read_text(), first)
         self.answer(40, 200)
-        self.assertEqual(crabdash.Claude(folder).read(time.time())[1][0][0], 40)
+        self.assertEqual(crabdash.Claude(folder).read(time.time())[1][0][1], 40)
         self.assertEqual(self.files(), ["abc-1.json"])
 
     def test_no_limits(self):  # an API key, or a resumed session before its next answer

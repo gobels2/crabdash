@@ -28,6 +28,8 @@ DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 GIB = 1024 ** 3
 NO_DATA = (-1, "")
+GREY, CLAUDE, PC, WARNING, CRITICAL = range(5)  # the display's colours
+DAY = 24 * 3600
 
 log = logging.getLogger("crabdash")
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -91,6 +93,10 @@ class Counters:
 
 def percent(value):
     return max(0, min(100, round(value)))
+
+
+def severity(load, normal):
+    return CRITICAL if load >= 95 else WARNING if load >= 85 else normal
 
 
 def busiest_engine(instances):
@@ -168,15 +174,16 @@ class Metrics:
 
 def countdown(seconds):
     minutes = int(seconds // 60)
-    if minutes >= 60:
-        return f"{minutes // 60} h {minutes % 60} min"
+    hours, days = minutes // 60, minutes // (24 * 60)
+    if days:
+        return f"{days} d {hours % 24} h"
+    if hours:
+        return f"{hours} h {minutes % 60} min"
     return f"{minutes} min" if minutes else "now"
 
 
-def weekly_text(resets_at, now):
-    if resets_at - now < 24 * 3600:
-        return countdown(resets_at - now)
-    local = time.localtime(resets_at)
+def moment(timestamp):
+    local = time.localtime(timestamp)
     return f"{DAYS[local.tm_wday]} {local.tm_hour:02}:{local.tm_min:02}"
 
 
@@ -210,25 +217,37 @@ class Claude:
                      if name in windows and windows[name][0] > now), None)
 
     def read(self, now):
-        """(mood, [5-hour meter, weekly meter])"""
+        """(mood, [the two rings]). "~" starts the second line of a ring's text."""
         self.refresh()
         five, week = self.window("five_hour", now), self.window("seven_day", now)
-        meters = [(five[1], countdown(five[0] - now)) if five else (-1, "no data yet"),
-                  (week[1], weekly_text(week[0], now)) if week else (-1, "no data yet")]
         age = now - self.sessions[0][0] if self.sessions else float("inf")
-        if age > 30 * 60:
+        old = age > 30 * 60
+
+        def limit(name, window, text):
+            if not window:
+                return name, -1, GREY, "~no data yet"
+            return name, window[1], GREY if old else severity(window[1], CLAUDE), f"resets~{text(window[0])}"
+
+        if five:
+            rings = [limit("5-hour", five, lambda end: countdown(end - now)), limit("Weekly", week, moment)]
+        else:  # some plans have a weekly limit only: then the second ring shows how much of the week is gone
+            rings = [limit("Claude", week, moment), ("Week", -1, GREY, "~no data yet")]
+            if week:
+                left = week[0] - now
+                rings[1] = "Week", percent(100 - 100 * left / (7 * DAY)), GREY, f"ends in~{countdown(left)}"
+        if old:
             mood = 3
-        elif max(load for load, _ in meters) >= 90:
+        elif max((window[1] for window in (five, week) if window), default=0) >= 90:
             mood = 2
         else:
             mood = 1 if age <= 90 else 0
-        return mood, meters
+        return mood, rings
 
 
 def delete_old_sessions(folder, now):
     for path in Path(folder).glob("*"):
         try:
-            if now - path.stat().st_mtime > 8 * 86400:
+            if now - path.stat().st_mtime > 8 * DAY:
                 path.unlink()
         except OSError:
             continue
@@ -244,15 +263,17 @@ def line(now, mood, meters):
     local = time.localtime(now)
     date = f"{DAYS[local.tm_wday]} {local.tm_mday} {MONTHS[local.tm_mon - 1]}"
     fields = ["CD1", clean(f"{local.tm_hour:02}:{local.tm_min:02}", 7), clean(date, 15), str(mood)]
-    for load, text in meters:
-        fields += [str(load), clean(text)]
+    for name, load, color, text in meters:
+        fields += [clean(name, 7), str(load), str(color), clean(text)]
     return "|".join(fields + ["END"])
 
 
 def current_line(claude, metrics):
     now = time.time()
-    mood, limits = claude.read(now)
-    return line(now, mood, limits + metrics.sample())
+    mood, rings = claude.read(now)
+    bars = [(name, load, severity(load, PC), text)
+            for name, (load, text) in zip(("CPU", "RAM", "GPU", "Disk"), metrics.sample())]
+    return line(now, mood, rings + bars)
 
 
 # ---------------------------------------------------------------- USB serial
@@ -381,7 +402,7 @@ def run():
         start = time.monotonic()
         try:
             if start >= next_cleanup:
-                next_cleanup = start + 86400
+                next_cleanup = start + DAY
                 known_errors.clear()
                 delete_old_sessions(SESSIONS, time.time())
             if link.poll():
