@@ -1,9 +1,8 @@
 // CrabDash on the "Cheap Yellow Display": screen, touch and USB serial. The picture is in dash_ui.c.
 #include <Arduino.h>
 #include <Preferences.h>
-// LovyanGFX reads the display chip and selects the board: 2432S028R (ILI9341 or ST7789) or Guition's 2432W328C.
+// LovyanGFX reads the ID of the display chip and selects its settings for this board: ILI9341 or ST7789.
 #define LGFX_ESP32_2432S028
-#define LGFX_ESP32_2432W328
 #include <LovyanGFX.hpp>
 #include <LGFX_AUTODETECT.hpp>
 #include <lvgl.h>
@@ -15,17 +14,28 @@ static const uint8_t LIGHT[] = {255, 128, 38};                     // 100 %, 50 
 static const uint8_t LIGHT_AWAY = 26;
 static const uint32_t TAP_MS = 40, HOLD_MS = 1500;
 
-// The board with two USB connectors has an ST7789 that LovyanGFX does not know. One type has the ID 00 81 B3, and
-// LovyanGFX takes it for an ILI9341. Another type never tells its ID (forum.arduino.cc/t/1407350, post 10).
-// The settings are those of the board's factory demo: the chip's own defaults, no inversion, RGB order.
-static const uint32_t ST7789_ID = 0xB38100;
-
+// The board with two USB connectors has an ST7789 that LovyanGFX does not know: its ID is 81 B3, or it tells no ID
+// (forum.arduino.cc/t/1407350, post 10). Do not define LGFX_ESP32_2432W328: that board has the same ID and other pins.
+// The start is that of the board's factory demo: the chip's own defaults, no inversion, RGB order.
 struct PanelST7789 : lgfx::Panel_ST7789 {
-    const uint8_t *getInitCommands(uint8_t list) const override
+    bool init(bool use_reset) override
     {
-        static constexpr uint8_t start[] = {CMD_SWRESET, CMD_INIT_DELAY, 150, CMD_SLPOUT, CMD_INIT_DELAY, 120,
-                                            CMD_NORON, 0, CMD_DISPON, 0, 0xFF, 0xFF};
-        return list ? nullptr : start;
+        if (!Panel_Device::init(use_reset)) return false;
+        send(CMD_SWRESET, 150);
+        send(CMD_SLPOUT, 120);
+        send(CMD_NORON, 10);
+        send(CMD_DISPON, 10);
+        return true;
+    }
+
+private:
+    // One transfer for each command: the chip ignores all that follows a reset in the same transfer, and stays asleep.
+    void send(uint8_t command, uint32_t wait_ms)
+    {
+        startWrite();
+        write_command(command);
+        endWrite();
+        delay(wait_ms);
     }
 };
 
@@ -45,6 +55,7 @@ struct Display : LGFX {
         b.pin_mosi = 13;
         b.pin_miso = 12;
         b.pin_dc = 2;
+        b.spi_3wire = false;
         bus.config(b);
         panel.setBus(&bus);
 
@@ -171,16 +182,12 @@ void setup()
     flipped = saved.getBool("flipped", false);
 
     bool known = lcd.init();
-    uint32_t id = known ? lcd.panel()->readCommand(0x04, 1, 3) : 0;
-    if (id == ST7789_ID) {
-        lcd.releaseBus();
-        known = false;
-    }
     if (!known) lcd.init_st7789();
     lcd.setRotation(flipped ? 3 : 1);
     lcd.fillScreen(TFT_BLACK);
-    Serial.printf("\ndisplay: %s, ID %06x, %dx%d\n", known ? "LovyanGFX's settings" : "ST7789, own settings", (unsigned)id,
-                  (int)lcd.width(), (int)lcd.height());
+    // The power state is 38 when the chip is awake and shows the picture, 10 when it sleeps (white screen).
+    Serial.printf("\ndisplay: %s, power %02x, %dx%d\n", known ? "LovyanGFX's settings" : "ST7789, own settings",
+                  (unsigned)lcd.panel()->readCommand(0x0A, 0, 1), (int)lcd.width(), (int)lcd.height());
 
     lv_init();
     lv_disp_draw_buf_init(&draw_buffer, buffer, NULL, W * 24);
