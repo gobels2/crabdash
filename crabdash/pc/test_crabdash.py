@@ -603,7 +603,8 @@ class Launch(unittest.TestCase):
         self.assertTrue(kernel32.SetInformationJobObject(job, 9, info, 144))
         code = ("import sys, crabdash; input(); "
                 "print(crabdash.launch([sys.executable, '-c', 'import time; time.sleep(30)']).pid, flush=True); input()")
-        shell = subprocess.Popen([sys.executable, "-B", "-c", code], cwd=crabdash.HERE, stdin=subprocess.PIPE,
+        # The python.exe of a venv is only a starter, with a job of its own.
+        shell = subprocess.Popen([sys._base_executable, "-B", "-c", code], cwd=crabdash.HERE, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
         with shell:
             self.assertTrue(kernel32.AssignProcessToJobObject(job, handle(int(shell._handle))))
