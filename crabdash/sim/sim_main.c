@@ -46,7 +46,7 @@ static void save(const char *dir, const char *name)
     fclose(f);
 }
 
-/* Each text must fit in its label and in the screen, and no two texts may touch. */
+/* Each text must fit in its label and in the screen, and between two texts in a row there must be some space. */
 static lv_obj_t *labels[64];
 static int label_count;
 
@@ -76,12 +76,24 @@ static void check_layout(const char *scene)
         lv_area_t a = text_area(labels[i]), both;
         char detail[128];
         snprintf(detail, sizeof detail, "%s, \"%s\"", scene, lv_label_get_text(labels[i]));
-        check(a.x1 >= 0 && a.y1 >= 0 && a.x2 < W && a.y2 < H, "text outside the screen", detail);
+        check(a.x1 >= DASH_BAR && a.y1 >= 0 && a.x2 < W && a.y2 < H, "text on the bar or outside the screen", detail);
         check(lv_area_get_width(&a) <= lv_obj_get_width(labels[i]), "text cut", detail);
+        lv_area_increase(&a, 5, 0);
         for (int j = i + 1; j < label_count; j++) {
             lv_area_t b = text_area(labels[j]);
-            check(!_lv_area_intersect(&both, &a, &b), "texts touch", detail);
+            check(!_lv_area_intersect(&both, &a, &b), "too near to another text", detail);
         }
+    }
+}
+
+/* The bar has an icon for each page. Only the icon of the page on the screen is bright. page -1: no icon is bright. */
+static void check_bar(const char *scene, int page)
+{
+    for (int i = 0; i < DASH_PAGES; i++) {
+        int light = 0;
+        for (int y = i * H / DASH_PAGES; y < (i + 1) * H / DASH_PAGES; y++)
+            for (int x = 0; x < DASH_BAR; x++) light = LV_MAX(light, (int)(lv_color_to32(frame[y * W + x]) >> 8 & 255));
+        check(i == page ? light > 0xD8 : light > 0x60 && light < 0xC0, "wrong light on an icon", scene);
     }
 }
 
@@ -95,33 +107,38 @@ static void scene(const char *dir, const char *name, const char *line)
     else check(false, "good line refused", name);
     run(1500);
     check_layout(name);
+    check_bar(name, line[1] == 'D' ? 0 : line[4] - '0');
     save(dir, name);
 }
 
 int main(int argc, char **argv)
 {
     static const struct { const char *name, *line; } scenes[] = {
-        {"working", "CD1|15:42|Sun 27 Dec|1|Claude|18|1|resets~Fri 21:00|Week|26|0|ends in~5 d 5 h|CPU|48|2|3.9 GHz|RAM|82|2|2.8 GB free|GPU|12|2|3D|Disk|3|2|37 GB free|END"},
-        {"two_limits", "CD1|08:05|Mon 4 Jan|0|5-hour|7|1|resets~4 h 51 min|Weekly|0|1|resets~Mon 11:00|CPU|4|2|0.9 GHz|RAM|61|2|6.1 GB free|GPU|0|2||Disk|0|2|37 GB free|END"},
-        {"alert", "CD1|23:59|Wed 30 Sep|2|5-hour|100|4|resets~4 h 59 min|Weekly|96|4|resets~Wed 23:59|CPU|100|4|4.4 GHz|RAM|97|4|0.4 GB free|GPU|88|3|Compute|Disk|100|4|1.2 TB free|END"},
-        {"no_news", "CD1|20:20|Sat 26 Dec|3|Claude|88|0|resets~Wed 20:00|Week|100|0|ends in~23 h 59 min|CPU|100|4|4.4 GHz|RAM|100|4|0.1 GB free|GPU|100|4|Video|Disk|100|4|1.2 TB free|END"},
-        {"no_claude", "CD1|11:11|Fri 1 Jan|3|Claude|-1|0|~no data yet|Week|-1|0|~no data yet|CPU|21|2|2.0 GHz|RAM|70|2|4.7 GB free|GPU|-1|2||Disk|-1|2||END"},
-        {"sessions", "CL1|Herdr: 3 for you|15:42||3|LOGIN PAGE|answer~2 min|4|import script|error~3 h|2|Weekly report for the whole team|done~14 min|END"},
-        {"tasks", "CL1|Paperclip: 12 open|1/3   15:42||4|Update the price list for the spring sale and send it to the printer before Friday|blocked~3 d|3|Read the draft of the manual|review~5 h|2|Move the old photos to the new disk and check that each one opens|doing~now|0|Order paper|to do~23 h|0|Ideas for the garden|backlog~120 d|END"},
-        {"widest", "CL1|WWWWWWWWWWWWWW|99/99   23:59||4|WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW|blocked~59 min|3|iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii|answer~59 min|2|Donaudampfschifffahrtsgesellschaftskapitaensmuetze|backlog~999 d|END"},
-        {"nobody", "CL1|Herdr|15:42|No session needs you.|END"},
-        {"no_key", "CL1|Paperclip|15:42|No key yet.~Run: python crabdash.py paperclip|END"},
-        {"back", "CD1|15:43|Sun 27 Dec|0|Claude|18|1|resets~Fri 21:00|Week|26|0|ends in~5 d 5 h|CPU|48|2|3.9 GHz|RAM|82|2|2.8 GB free|GPU|12|2|3D|Disk|3|2|37 GB free|END"},
+        {"working", "CD2|15:42|Sun 27 Dec|Claude|18|1|resets~Fri 21:00|Week|26|0|ends in~5 d 5 h|CPU|48|2|3.9 GHz|RAM|82|2|2.8 GB free|GPU|12|2|3D|Disk|3|2|37 GB free|CPU|7|2||RAM|31|2|11 GB free|END"},
+        {"two_limits", "CD2|08:05|Mon 4 Jan|5-hour|7|1|resets~4 h 51 min|Weekly|0|1|resets~Mon 11:00|CPU|4|2|0.9 GHz|RAM|61|2|6.1 GB free|GPU|0|2||Disk|0|2|37 GB free|CPU|-1|2|not set up|RAM|-1|2||END"},
+        {"alert", "CD2|23:59|Wed 30 Sep|5-hour|100|4|resets~4 h 59 min|Weekly|96|4|resets~Wed 23:59|CPU|100|4|4.4 GHz|RAM|97|4|0.4 GB free|GPU|88|3|Compute|Disk|100|4|888 GB free|CPU|100|4||RAM|96|4|0.6 GB free|END"},
+        {"old_numbers", "CD2|20:20|Sat 26 Dec|Claude|88|0|resets~Wed 20:00|Week|100|0|ends in~23 h 59 min|CPU|100|4|4.4 GHz|RAM|100|4|0.1 GB free|GPU|100|4|Video|Disk|100|4|1.2 TB free|CPU|-1|2|no answer|RAM|-1|2||END"},
+        {"no_claude", "CD2|11:11|Fri 1 Jan|Claude|-1|0|~no data yet|Week|-1|0|~no data yet|CPU|21|2|2.0 GHz|RAM|70|2|4.7 GB free|GPU|-1|2||Disk|-1|2||CPU|2|2||RAM|88|3|1.9 GB free|END"},
+        {"sessions", "CL2|1|Herdr: 3 for you|15:42||3|LOGIN PAGE|answer~2 min|4|import script|error~3 h|2|Weekly report for the whole team|done~14 min|END"},
+        {"tasks", "CL2|2|Paperclip: 12 open|1/3   15:42||4|Update the price list for the spring sale and send it to the printer before Friday|blocked~3 d|3|Read the draft of the manual|review~5 h|2|Move the old photos to the new disk and check that each one opens|doing~now|0|Order paper|to do~23 h|0|Ideas for the garden|backlog~120 d|END"},
+        {"widest", "CL2|2|WWWWWWWWWWWWWW|99/99   23:59||4|WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW|blocked~59 min|3|iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii|answer~59 min|2|Donaudampfschifffahrtsgesellschaftskapitaensmuetze|backlog~999 d|END"},
+        {"nobody", "CL2|1|Herdr|15:42|No session needs you.|END"},
+        {"no_key", "CL2|2|Paperclip|15:42|No key yet.~Run: python crabdash.py paperclip|END"},
+        {"back", "CD2|15:43|Sun 27 Dec|Claude|18|1|resets~Fri 21:00|Week|26|0|ends in~5 d 5 h|CPU|48|2|3.9 GHz|RAM|82|2|2.8 GB free|GPU|12|2|3D|Disk|3|2|37 GB free|CPU|7|2||RAM|31|2|11 GB free|END"},
     };
+#define METER "a|1|1|b|"
+#define METERS7 METER METER METER METER METER METER METER
     static const char *bad[] = {
-        "", "END", "CRABDASH 1",
-        "CD2|15:42|Sun 27 Dec|1|a|1|1|b|c|2|1|d|e|3|2|f|g|4|2|h|i|5|2|j|k|6|2|l|END",
-        "CD1|15:42|Sun 27 Dec|1|a|1|1|b|c|2|1|d|e|3|2|f|g|4|2|h|i|5|2|j|k|6|2|END",
-        "CD1|15:42|Sun 27 Dec|1|a|1|1|b|c|2|1|d|e|3|2|f|g|4|2|h|i|5|2|j|k|6|2|l",
-        "CD1|15:42|Sun 27 Dec|1|a|1|1|b|c|2|1|d|e|3|2|f|g|4|2|h|i|5|2|j|k|6|2|l|END|END",
-        "|15:42|Sun 27 Dec|1|a|1|1|b|c|2|1|d|e|3|2|f|g|4|2|h|i|5|2|j|k|6|2|l|END",
-        "CL2|a|b|c|END", "CL1|a|b|END", "CL1|a|b|c", "CL1|a|b|c|END|", "CL1|a|b|c|1|text|END", "CL1|a|b|c|1|text|note|2|END",
-        "CL1|a|b|c|1|t|n|1|t|n|1|t|n|1|t|n|1|t|n|1|t|n|END",
+        "", "END", "CRABDASH 2",
+        "CD1|15:42|Sun 27 Dec|" METERS7 METER "END",
+        "CD2|15:42|Sun 27 Dec|" METERS7 "END",
+        "CD2|15:42|Sun 27 Dec|" METERS7 "a|1|1|END",
+        "CD2|15:42|Sun 27 Dec|" METERS7 "a|1|1|b",
+        "CD2|15:42|Sun 27 Dec|" METERS7 METER "END|END",
+        "CD2|15:42|Sun 27 Dec|" METERS7 METER METER "END",
+        "|15:42|Sun 27 Dec|" METERS7 METER "END",
+        "CL1|1|a|b|c|END", "CL2|1|a|b|END", "CL2|1|a|b|c", "CL2|1|a|b|c|END|", "CL2|1|a|b|c|1|text|END",
+        "CL2|1|a|b|c|1|text|note|2|END", "CL2|1|a|b|c|1|t|n|1|t|n|1|t|n|1|t|n|1|t|n|1|t|n|END",
     };
     const char *dir = argc > 1 ? argv[1] : ".";
     static lv_color_t buf[W * 24]; /* the same strip size as the display */
@@ -139,6 +156,7 @@ int main(int argc, char **argv)
     dash_ui_init();
     run(1000);
     check_layout("waiting");
+    check_bar("waiting", -1);
     char waiting_text[64];
     snprintf(waiting_text, sizeof waiting_text, "%s", label_count ? lv_label_get_text(labels[0]) : "");
     save(dir, "waiting");
@@ -149,6 +167,7 @@ int main(int argc, char **argv)
     dash_ui_show(NULL); /* the PC goes away while a list shows */
     run(1500);
     check_layout("away");
+    check_bar("away", -1);
     save(dir, "away");
     check(label_count > 0 && !strcmp(lv_label_get_text(labels[0]), waiting_text), "not the dashboard", "away");
     dash_model_t before = model;
@@ -160,11 +179,12 @@ int main(int argc, char **argv)
     longline[sizeof longline - 1] = 0;
     check(!dash_parse(longline, &model) && !dash_parse_list(longline, &list), "bad line accepted", "too long");
     check(!memcmp(&before, &model, sizeof model) && !memcmp(&list_before, &list, sizeof list), "a bad line changed the model", "");
-    dash_parse_list("CL1|1234567890123456789012345|12345678901234567|m|77|t|123456789012345678901234567890|END", &list);
-    check(list.rows == 1 && strlen(list.title) == 23 && strlen(list.corner) == 15 && list.row[0].color == DASH_COLORS - 1 &&
+    check(dash_parse("CD2|15:42|Sun 27 Dec|" METERS7 METER "END", &model), "good line refused", "8 meters");
+    dash_parse_list("CL2|7|1234567890123456789012345|12345678901234567|m|77|t|123456789012345678901234567890|END", &list);
+    check(list.page == DASH_PAGES - 1 && list.rows == 1 && strlen(list.title) == 23 && strlen(list.corner) == 15 && list.row[0].color == DASH_COLORS - 1 &&
           strlen(list.row[0].note) == 23, "limits", "long or wild list fields");
-    dash_parse("CD1|123456789|1234567890123456789|9|12345678901|999|77|123456789012345678901234567890|c|-7|-1|d|e|x|2|f|g|4|2|h|i|5|2|j|k|6|2|l|END", &model);
-    check(!strcmp(model.clock, "1234567") && model.mood == DASH_MOODS - 1 && !strcmp(model.meter[0].name, "1234567") &&
+    dash_parse("CD2|123456789|1234567890123456789|12345678901|999|77|123456789012345678901234567890|c|-7|-1|d|e|x|2|f|g|4|2|h|i|5|2|j|k|6|2|l|m|7|2|n|o|8|2|p|END", &model);
+    check(!strcmp(model.clock, "1234567") && !strcmp(model.meter[7].text, "p") && !strcmp(model.meter[0].name, "1234567") &&
           model.meter[0].pct == 100 && model.meter[0].color == DASH_COLORS - 1 && strlen(model.meter[0].text) == 23 &&
           model.meter[1].pct == -1 && model.meter[1].color == 0 && model.meter[2].pct == 0, "limits", "long or wild fields");
     puts(failures ? "FAILED" : "PASS");

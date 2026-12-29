@@ -1,5 +1,6 @@
-"""CrabDash, PC side: sends one page to the USB display, one line each second. A tap on the display gives the next page:
-Claude's usage limits with the PC's load, Herdr's sessions that need you, Paperclip's open tasks.
+"""CrabDash, PC side: sends one page to the USB display, one line each second. The pages: Claude's usage limits with the
+load of the PC and of a server, Herdr's sessions that need you, Paperclip's open tasks. The display tells where the
+finger taps: on an icon (that page) or on another place (the next page).
 
 python crabdash.py [run | once | start | stop | install | uninstall | paperclip]      The line formats: ../README.md
 """
@@ -30,6 +31,9 @@ DATA = Path(os.environ["LOCALAPPDATA"]) / "crabdash"
 SESSIONS = DATA / "sessions"
 PAPERCLIP = DATA / "paperclip.json"
 HERDR = rf"\\.\pipe\herdr-core-{getpass.getuser()}-default.sock"
+SSH = Path(os.environ["SystemRoot"]) / "System32" / "OpenSSH" / "ssh.exe"
+SSH_CONFIG = Path.home() / ".ssh" / "config"
+SERVER = "crabdash-server"  # the Host in SSH_CONFIG
 SETTINGS = (Path.home() / ".claude" / "settings.json").resolve()
 PYTHONW = HERE / ".venv" / "Scripts" / "pythonw.exe"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -37,6 +41,8 @@ MUTEX, STOP_EVENT = r"Local\CrabDash", r"Local\CrabDashStop"
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 GIB = 1024 ** 3
+PAGES = 3  # the icons in the display's bar: the dashboard and the two lists
+BAR = 48  # a tap left of this dot is for the bar, which is 40 dots wide. The rest is for a wide finger
 NO_DATA = (-1, "")
 GREY, CLAUDE, PC, WARNING, CRITICAL = range(5)  # the display's colours: grey, orange, blue, amber, red
 SESSION_STATES = {"blocked": ("answer", WARNING), "error": ("error", CRITICAL), "done": ("done", PC)}
@@ -127,6 +133,11 @@ def busiest_engine(instances):
     return load, kind if load else ""
 
 
+def free_ram_text(free):
+    gib = free / GIB
+    return f"{gib:.1f} GB free" if gib < 9.95 else f"{gib:.0f} GB free"
+
+
 def free_disk_text(free):
     gib = round(free / GIB)
     return f"{gib} GB free" if gib < 1000 else f"{free / GIB / 1024:.1f} TB free"
@@ -173,7 +184,7 @@ class Metrics:
         status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
         if not kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
             return NO_DATA
-        return status.load, f"{status.free / GIB:.1f} GB free"
+        return status.load, free_ram_text(status.free)
 
     def gpu(self):
         return busiest_engine(self.counters.values(self.GPU))
@@ -181,6 +192,84 @@ class Metrics:
     def disk(self):
         load = percent(100 - self.counters.value(self.IDLE))
         return load, free_disk_text(shutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\").free)
+
+
+# ---------------------------------------------------------------- the server
+
+def ssh_command():
+    """The command that keeps sending the server's counters. None: SSH_CONFIG has no Host with the name SERVER."""
+    try:
+        hosts = re.findall(r"(?im)^[ \t]*Host[ \t]+(.+)", SSH_CONFIG.read_text("utf-8", errors="replace"))
+    except OSError:
+        return None
+    if SERVER not in " ".join(hosts).split():
+        return None
+    script = ("while read -r cpu < /proc/stat && echo $cpu $(grep -E '^Mem(Total|Available)' /proc/meminfo); "
+              "do sleep 2; done")
+    return [SSH, "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15",
+            "-o", "ServerAliveCountMax=3", SERVER, script]
+
+
+class Server:
+    """CPU and RAM of a Linux server, over one SSH connection that stays open. Each 2 s the server sends one row: the first
+    line of /proc/stat, MemTotal and MemAvailable."""
+    RETRY = 30  # seconds until the next connection
+    ROW = re.compile(rb"cpu((?: +\d+){8,}) MemTotal: (\d+) kB MemAvailable: (\d+) kB\s*")
+
+    def __init__(self, command=None):
+        self.command = command or ssh_command
+        self.problem, self.result, self.process = "", (float("-inf"), []), None
+        self.closing = threading.Event()
+        self.thread = threading.Thread(target=self.follow, daemon=True)
+        self.thread.start()
+
+    def read(self):
+        """[(percentage, text)] for CPU and RAM."""
+        read_at, values = self.result
+        return values if time.monotonic() - read_at < 10 else [(-1, self.problem), NO_DATA]
+
+    def follow(self):
+        wait = 0
+        while not self.closing.wait(wait):
+            wait = self.RETRY
+            try:
+                command = self.command()
+                self.problem = "no answer" if command else "not set up"
+                if command:
+                    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                          stderr=subprocess.DEVNULL,
+                                          creationflags=subprocess.CREATE_NO_WINDOW) as self.process:
+                        try:
+                            if not self.closing.is_set():
+                                self.follow_rows(self.process.stdout)
+                        finally:
+                            self.process.kill()
+            except Exception as error:
+                log_once(error)
+            if not self.closing.is_set():
+                log_change("Server", self.problem)
+
+    def follow_rows(self, rows):
+        before = None
+        for row in rows:
+            if self.closing.is_set():
+                return
+            row = self.ROW.fullmatch(row)
+            if not row:  # for example a text of the server's shell
+                continue
+            ticks, total, free = [int(tick) for tick in row[1].split()], int(row[2]), int(row[3])
+            idle, ticks = ticks[3] + ticks[4], sum(ticks[:8])  # idle and iowait. The guest times are in the user times
+            load = percent(100 - 100 * (idle - before[0]) / (ticks - before[1])) if before and ticks > before[1] else -1
+            before = idle, ticks
+            ram = percent(100 - 100 * free / total), free_ram_text(free * 1024)
+            self.result = time.monotonic(), [(load, ""), ram]
+            log_change("Server", "connected")
+
+    def close(self):
+        self.closing.set()
+        if self.process:
+            self.process.kill()
+        self.thread.join(5)
 
 
 # ---------------------------------------------------------------- Claude
@@ -237,11 +326,10 @@ class Claude:
                      if name in windows and windows[name][0] > now), None)
 
     def read(self, now):
-        """(mood, [the two rings]). "~" starts the second line of a ring's text."""
+        """The two rings. "~" starts the second line of a ring's text."""
         self.refresh()
         five, week = self.window("five_hour", now), self.window("seven_day", now)
-        age = now - self.sessions[0][0] if self.sessions else float("inf")
-        old = age > 30 * 60
+        old = not self.sessions or now - self.sessions[0][0] > 30 * 60
 
         def limit(name, window, text):
             if not window:
@@ -249,19 +337,13 @@ class Claude:
             return name, window[1], GREY if old else severity(window[1], CLAUDE), f"resets~{text(window[0])}"
 
         if five:
-            rings = [limit("5-hour", five, lambda end: countdown(end - now)), limit("Weekly", week, moment)]
-        else:  # some plans have a weekly limit only: then the second ring shows how much of the week is gone
-            rings = [limit("Claude", week, moment), ("Week", -1, GREY, "~no data yet")]
-            if week:
-                left = week[0] - now
-                rings[1] = "Week", percent(100 - 100 * left / (7 * DAY)), GREY, f"ends in~{countdown(left)}"
-        if old:
-            mood = 3
-        elif max((window[1] for window in (five, week) if window), default=0) >= 90:
-            mood = 2
-        else:
-            mood = 1 if age <= 90 else 0
-        return mood, rings
+            return [limit("5-hour", five, lambda end: countdown(end - now)), limit("Weekly", week, moment)]
+        # Some plans have a weekly limit only. Then the second ring shows how much of the week is gone.
+        gone = "Week", -1, GREY, "~no data yet"
+        if week:
+            left = week[0] - now
+            gone = "Week", percent(100 - 100 * left / (7 * DAY)), GREY, f"ends in~{countdown(left)}"
+        return [limit("Claude", week, moment), gone]
 
 
 def delete_old_sessions(folder, now):
@@ -343,8 +425,8 @@ class List:
     """A page with rows. It reads only while it shows, in its own thread, so a slow answer never stops the display."""
     ROWS, FLIP = 5, 10  # rows on one screen, seconds until the next screen
 
-    def __init__(self, name, count, nothing, states, read, every):
-        self.name, self.count, self.nothing = name, count, nothing
+    def __init__(self, page, name, count, nothing, states, read, every):
+        self.page, self.name, self.count, self.nothing = page, name, count, nothing
         self.states, self.read, self.every = states, read, every
         self.thread, self.next_read, self.result = threading.Thread(), 0, (float("-inf"), [], "")
 
@@ -356,8 +438,10 @@ class List:
             rows = [(self.states[state][1], name, f"{self.states[state][0]}~{age(now - since)}")
                     for state, since, name in items]
             self.result = time.monotonic(), rows, "" if rows else self.nothing
+            log_change(self.name, "ok")
         except Unavailable as reason:
             self.result = time.monotonic(), [], str(reason)
+            log_change(self.name, str(reason).replace("~", " "))
         except Exception as error:
             log_once(error)
             self.result = time.monotonic(), [], "Error: see crabdash.log"
@@ -377,12 +461,18 @@ class List:
         screen = int(shown // self.FLIP) % screens
         title = f"{self.name}: {len(rows)} {self.count}" if rows else self.name
         corner = f"{screen + 1}/{screens}   " if screens > 1 else ""
-        return list_line(title, corner + clock(time.time()), message, rows[screen * self.ROWS:][:self.ROWS])
+        rows = rows[screen * self.ROWS:][:self.ROWS]
+        return list_line(self.page, title, corner + clock(time.time()), message, rows)
 
 
 def make_lists():
-    return [List("Herdr", "for you", "No session needs you.", SESSION_STATES, lambda: herdr_sessions(), every=2),
-            List("Paperclip", "open", "No open task.", TASK_STATES, lambda: paperclip_tasks(), every=30)]
+    return [List(1, "Herdr", "for you", "No session needs you.", SESSION_STATES, lambda: herdr_sessions(), every=2),
+            List(2, "Paperclip", "open", "No open task.", TASK_STATES, lambda: paperclip_tasks(), every=30)]
+
+
+def page_after(tap, page):
+    x, y = tap
+    return max(0, min(PAGES - 1, y * PAGES // 240)) if x < BAR else (page + 1) % PAGES
 
 
 # ---------------------------------------------------------------- the lines
@@ -396,28 +486,27 @@ def clean(text, size=23):
     return "".join(c for c in text if " " <= c <= "~" and c != "|").strip()[:size]
 
 
-def list_line(title, corner, message, rows):
-    fields = ["CL1", clean(title), clean(corner, 15), clean(message, 63)]
+def list_line(page, title, corner, message, rows):
+    fields = ["CL2", str(page), clean(title), clean(corner, 15), clean(message, 63)]
     for color, text, note in rows:
         fields += [str(color), clean(text, 79), clean(note)]
     return "|".join(fields + ["END"])
 
 
-def line(now, mood, meters):
+def line(now, meters):
     local = time.localtime(now)
     date = f"{DAYS[local.tm_wday]} {local.tm_mday} {MONTHS[local.tm_mon - 1]}"
-    fields = ["CD1", clean(clock(now), 7), clean(date, 15), str(mood)]
+    fields = ["CD2", clean(clock(now), 7), clean(date, 15)]
     for name, load, color, text in meters:
         fields += [clean(name, 7), str(load), str(color), clean(text)]
     return "|".join(fields + ["END"])
 
 
-def current_line(claude, metrics):
+def current_line(claude, metrics, server):
     now = time.time()
-    mood, rings = claude.read(now)
-    bars = [(name, load, severity(load, PC), text)
-            for name, (load, text) in zip(("CPU", "RAM", "GPU", "Disk"), metrics.sample())]
-    return line(now, mood, rings + bars)
+    bars = [(name, load, severity(load, PC), text) for name, (load, text)
+            in zip(("CPU", "RAM", "GPU", "Disk", "CPU", "RAM"), metrics.sample() + server.read())]
+    return line(now, claude.read(now) + bars)
 
 
 # ---------------------------------------------------------------- USB serial
@@ -437,14 +526,14 @@ def open_port(device):
 
 
 class Link:
-    """Finds the display and keeps the connection. poll() does one short step and sets `tapped` after a tap.
+    """Finds the display and keeps the connection. poll() does one short step and sets `tap` to (x, y) after a tap.
 
     pyserial's errors are OSErrors, so this class needs no pyserial import.
     """
 
     def __init__(self, list_ports=usb_ports, open_port=open_port, clock=time.monotonic):
         self.list_ports, self.open_port, self.clock = list_ports, open_port, clock
-        self.port, self.device, self.ready, self.tapped, self.next_search = None, "", False, False, 0
+        self.port, self.device, self.ready, self.tap, self.next_search = None, "", False, None, 0
         self.tried, self.rejected, self.said = {}, {}, set()
 
     def poll(self):
@@ -454,7 +543,9 @@ class Link:
             if self.port is None and now >= self.next_search:
                 self.search(now)
             if self.ready:
-                self.tapped |= "TAP" in self.rows()
+                for row in self.rows():
+                    if tap := re.fullmatch(r"TAP (-?\d+) (-?\d+)", row):
+                        self.tap = int(tap[1]), int(tap[2])
             elif self.port:
                 self.handshake(now)
         except OSError as error:
@@ -491,12 +582,12 @@ class Link:
             return
 
     def handshake(self, now):
-        if any(row.startswith("CRABDASH") for row in self.rows()):
+        if "CRABDASH 2" in self.rows():
             self.ready = True
             self.said.clear()
             log.info("connected: %s", self.device)
         elif now - self.opened >= 5:
-            self.say_once(f"{self.device} is not a CrabDash display")
+            self.say_once(f"{self.device} is not a CrabDash display with the firmware of this version")
             self.rejected[self.device] = now + 30
             self.close()
         elif now >= self.next_question:
@@ -527,7 +618,14 @@ class Link:
 
 # ---------------------------------------------------------------- commands
 
-known_errors = set()
+known_errors, states = set(), {}
+
+
+def log_change(name, state):
+    """So the log tells since when a source works, or why it does not."""
+    if states.get(name) != state:
+        states[name] = state
+        log.info("%s: %s", name, state)
 
 
 def log_once(error):
@@ -557,7 +655,7 @@ def run():
     log.addHandler(handler)
     log.setLevel(logging.INFO)
 
-    claude, metrics, link, lists = Claude(), Metrics(), Link(), make_lists()
+    claude, metrics, server, link, lists = Claude(), Metrics(), Server(), Link(), make_lists()
     page, since, dashboard, next_line, next_cleanup = 0, 0, "", 0, 0  # page 0 is the dashboard
     while kernel32.WaitForSingleObject(stop_event, 50) != 0:  # 0: `stop` set the event. 50 ms: a tap must feel quick
         now = time.monotonic()
@@ -567,24 +665,29 @@ def run():
                 known_errors.clear()
                 delete_old_sessions(SESSIONS, time.time())
             ready = link.poll()
-            tapped, link.tapped = link.tapped, False
-            if tapped:
-                page, since = (page + 1) % (1 + len(lists)), now
-            if not ready or now < next_line and not tapped:
+            tap, link.tap = link.tap, None
+            if tap:
+                page, since = page_after(tap, page), now
+                log.info("tap at %d,%d: page %d", *tap, page + 1)
+            if not ready or now < next_line and not tap:
                 continue
             if now >= next_line:  # also while a list shows, because the load is the mean since the last call
                 next_line = now + 1
-                dashboard = current_line(claude, metrics)
+                dashboard = current_line(claude, metrics, server)
             link.send(lists[page - 1].line(now - since) if page else dashboard)
         except Exception as error:
             log_once(error)
     link.close()
+    server.close()
 
 
 def once():
-    metrics = Metrics()
+    metrics, server = Metrics(), Server()
     time.sleep(1)
-    print(current_line(Claude(), metrics))
+    if ssh_command():
+        wait_until(lambda: server.read()[0][0] >= 0)
+    print(current_line(Claude(), metrics, server))
+    server.close()
     for page in make_lists():
         page.line(0)
         page.thread.join(15)

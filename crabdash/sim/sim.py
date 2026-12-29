@@ -2,7 +2,7 @@
 
     pip install ziglang==0.13.0
     python crabdash/sim/sim.py          -> .sim-output/crabdash/*.png, "PASS" or the faults
-    python crabdash/sim/sim.py "CD1|...|END"    also draws this line, as line.png
+    python crabdash/sim/sim.py "CD2|...|END"    also draws this line, as line.png
 
 Compiles ClawPal's vendored LVGL 8.4, firmware/src/dash_ui.c and sim_main.c with zig cc.
 """
@@ -20,13 +20,14 @@ LVGL = REPO / "vendor" / "components" / "lvgl__lvgl"
 OUT = REPO / ".sim-output" / "crabdash"
 CC = [sys.executable, "-m", "ziglang", "cc", "-target", "x86_64-windows-gnu", "-O2"]
 FLAGS = ["-std=gnu17", "-w", "-DLV_CONF_INCLUDE_SIMPLE", f"-I{DASH / 'include'}", f"-I{DASH / 'src'}", f"-I{LVGL}"]
-OURS = [REPO / "firmware" / "main" / "assets" / "buddy_mascot.c", DASH / "src" / "dash_ui.c", Path(__file__).with_name("sim_main.c")]
-HEADERS = [DASH / "include" / "lv_conf.h", DASH / "src" / "dash.h"]
+OURS = [DASH / "src" / "dash_ui.c", Path(__file__).with_name("sim_main.c")]
+CONF = DASH / "include" / "lv_conf.h"
 
 
 def compile_one(src):
+    headers = [CONF, *(DASH / "src").glob("*.h")] if src in OURS else [CONF]
     obj = OUT / "obj" / (str(src.relative_to(REPO)).replace("\\", "_").replace("/", "_") + ".o")
-    if not obj.exists() or obj.stat().st_mtime < max(f.stat().st_mtime for f in [src, *HEADERS]):
+    if not obj.exists() or obj.stat().st_mtime < max(f.stat().st_mtime for f in [src, *headers]):
         subprocess.run([*CC, *FLAGS, "-c", str(src), "-o", str(obj)], check=True)
     return obj
 

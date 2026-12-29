@@ -1,38 +1,43 @@
-/* The CrabDash screens. The dashboard: two rings for Claude, the crab and the clock between them, four bars for the PC.
+/* The CrabDash screens. On the left of each one: a bar with an icon for each page.
+ * The dashboard: two rings for Claude, the clock between them, four rows for the PC and two for the server.
  * The list: a title and up to five rows.
- * The colours and the crab come from ClawPal by MinimalPulse (GPL-3.0). */
+ * The colours come from ClawPal by MinimalPulse (GPL-3.0). */
 #include "dash.h"
 #include <stdlib.h>
 #include <string.h>
 #include "lvgl.h"
-#include "../../../firmware/main/assets/buddy_mascot.h"
+#include "icons.h"
 
 /* ClawPal's "crab" theme (themes/themes.json) and its Claude colour. The blue keeps the PC apart from Claude. */
 #define BG 0x101010
 #define CARD 0x191919
 #define TEXT 0xF5F1EB
 #define MUTED 0xB1A9A0
+#define BUTTON 0x343230 /* behind the bright icon */
+#define DARK_ICON 0x8A837B
 static const uint32_t colors[DASH_COLORS] = {
     [DASH_GREY] = MUTED, [DASH_CLAUDE] = 0xDE7656, [DASH_PC] = 0x4A9BC8, [DASH_WARNING] = 0xFBB315, [DASH_CRITICAL] = 0xE5484D,
 };
 
-#define CRAB_PX 48
-#define PALETTE_BYTES 64
-#define ROW_TEXT 208 /* width of the text in a row of the list */
+#define LEFT (DASH_BAR + 4) /* the cards */
+#define WIDTH (316 - LEFT)
+#define RING 84
+#define COLUMN 92    /* width of the texts in the top half */
+#define ROW_TEXT 180 /* width of the text in a row of the list */
 
 static const dash_model_t waiting = {
     .clock = "--:--",
-    .date = "Waiting for PC",
-    .mood = DASH_NO_NEWS,
+    .date = "Waiting\nfor PC",
     .meter = {{"Claude", -1, DASH_GREY, ""}, {"Week", -1, DASH_GREY, ""}, {"CPU", -1, DASH_PC, ""},
-              {"RAM", -1, DASH_PC, ""}, {"GPU", -1, DASH_PC, ""}, {"Disk", -1, DASH_PC, ""}},
+              {"RAM", -1, DASH_PC, ""}, {"GPU", -1, DASH_PC, ""}, {"Disk", -1, DASH_PC, ""},
+              {"CPU", -1, DASH_PC, ""}, {"RAM", -1, DASH_PC, ""}},
 };
 
 static struct { lv_obj_t *name, *meter, *pct, *text; } ui[DASH_METERS];
 static struct { lv_obj_t *card, *mark, *text, *note; } list_row[DASH_ROWS];
-static lv_obj_t *dashboard, *clock_label, *date_label, *crab;
+static struct { lv_obj_t *button, *icon; } page_icon[DASH_PAGES];
+static lv_obj_t *dashboard, *clock_label, *date_label;
 static lv_obj_t *list_screen, *list_title, *list_corner, *list_message;
-static buddy_mascot_state_t crab_state = BUDDY_MASCOT_SLEEPING;
 
 #define COPY(to, from) lv_snprintf(to, sizeof to, "%s", from)
 
@@ -57,15 +62,14 @@ static void break_line(char *text)
 
 bool dash_parse(const char *line, dash_model_t *out)
 {
-    enum { FIELDS = 4 + 4 * DASH_METERS + 1 };
+    enum { HEAD = 3, FIELDS = HEAD + 4 * DASH_METERS + 1 };
     char buf[DASH_LINE_MAX + 1], *field[FIELDS];
-    if (split(line, buf, field, FIELDS) != FIELDS || strcmp(field[0], "CD1")) return false;
+    if (split(line, buf, field, FIELDS) != FIELDS || strcmp(field[0], "CD2")) return false;
     COPY(out->clock, field[1]);
     COPY(out->date, field[2]);
-    out->mood = LV_CLAMP(0, atoi(field[3]), DASH_MOODS - 1);
     for (int i = 0; i < DASH_METERS; i++) {
         dash_meter_t *m = &out->meter[i];
-        char **f = &field[4 + 4 * i];
+        char **f = &field[HEAD + 4 * i];
         COPY(m->name, f[0]);
         m->pct = LV_CLAMP(-1, atoi(f[1]), 100);
         m->color = LV_CLAMP(0, atoi(f[2]), DASH_COLORS - 1);
@@ -77,13 +81,14 @@ bool dash_parse(const char *line, dash_model_t *out)
 
 bool dash_parse_list(const char *line, dash_list_t *out)
 {
-    enum { HEAD = 4 };
+    enum { HEAD = 5 };
     char buf[DASH_LINE_MAX + 1], *field[HEAD + 3 * DASH_ROWS + 1];
     int n = split(line, buf, field, HEAD + 3 * DASH_ROWS + 1) - HEAD - 1;
-    if (n < 0 || n % 3 || strcmp(field[0], "CL1")) return false;
-    COPY(out->title, field[1]);
-    COPY(out->corner, field[2]);
-    COPY(out->message, field[3]);
+    if (n < 0 || n % 3 || strcmp(field[0], "CL2")) return false;
+    out->page = LV_CLAMP(0, atoi(field[1]), DASH_PAGES - 1);
+    COPY(out->title, field[2]);
+    COPY(out->corner, field[3]);
+    COPY(out->message, field[4]);
     break_line(out->message);
     out->rows = n / 3;
     for (int i = 0; i < out->rows; i++) {
@@ -95,35 +100,6 @@ bool dash_parse_list(const char *line, dash_list_t *out)
         break_line(r->note);
     }
     return true;
-}
-
-/* The crab at twice its size, pixel for pixel. LVGL 8 cannot zoom a picture with a palette. */
-static void crab_tick(lv_timer_t *timer)
-{
-    static uint8_t pixels[PALETTE_BYTES + 2 * CRAB_PX * CRAB_PX];
-    static const lv_img_dsc_t picture = {
-        .header = {.cf = LV_IMG_CF_INDEXED_4BIT, .w = 2 * CRAB_PX, .h = 2 * CRAB_PX},
-        .data_size = sizeof pixels,
-        .data = pixels,
-    };
-    static const uint8_t *shown;
-    static int frame;
-    (void)timer;
-    frame = (frame + 1) % BUDDY_MASCOT_FRAME_COUNT;
-    const uint8_t *src = buddy_mascot_frames[crab_state][frame].data;
-    if (src == shown) return; /* many frames share one picture */
-    shown = src;
-    memcpy(pixels, src, PALETTE_BYTES);
-    src += PALETTE_BYTES;
-    for (uint8_t *row = pixels + PALETTE_BYTES; row < pixels + sizeof pixels; row += 2 * CRAB_PX) {
-        for (int x = 0; x < CRAB_PX / 2; x++, src++) { /* two pixels in each byte */
-            row[2 * x] = (*src >> 4) * 0x11;
-            row[2 * x + 1] = (*src & 15) * 0x11;
-        }
-        memcpy(row + CRAB_PX, row, CRAB_PX);
-    }
-    lv_img_set_src(crab, &picture);
-    lv_obj_invalidate(crab);
 }
 
 static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, uint32_t color)
@@ -153,51 +129,88 @@ static void empty_screen(lv_obj_t *screen)
     lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
 }
 
-/* The top half has three columns, 107 px each. */
+/* x: from the middle of the parent */
+static lv_obj_t *icon(lv_obj_t *parent, const lv_img_dsc_t *picture, lv_coord_t x)
+{
+    lv_obj_t *obj = lv_img_create(parent);
+    lv_img_set_src(obj, picture);
+    lv_obj_set_style_img_recolor(obj, lv_color_hex(DARK_ICON), 0);
+    lv_obj_set_style_img_recolor_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_align(obj, LV_ALIGN_CENTER, x, 0);
+    return obj;
+}
+
+/* The PC program gives each icon a third of the height, and some dots on the right of the bar (page_after). */
+static void bar_init(void)
+{
+    static const lv_img_dsc_t *const pictures[DASH_PAGES] = {&icon_dashboard, &icon_herdr, &icon_paperclip};
+    lv_obj_t *bar = box(lv_layer_top(), 0, 0, DASH_BAR, 240, 0); /* this layer is above both screens */
+    for (int i = 0; i < DASH_PAGES; i++) {
+        page_icon[i].button = box(bar, 2, 80 * i + 20, DASH_BAR - 4, 40, 8);
+        lv_obj_set_style_bg_color(page_icon[i].button, lv_color_hex(BUTTON), 0);
+        page_icon[i].icon = icon(page_icon[i].button, pictures[i], 0);
+    }
+}
+
+/* page: the one on the screen, -1 = none */
+static void light_icon(int page)
+{
+    for (int i = 0; i < DASH_PAGES; i++) {
+        lv_obj_set_style_bg_opa(page_icon[i].button, i == page ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_img_recolor(page_icon[i].icon, lv_color_hex(i == page ? TEXT : DARK_ICON), 0);
+    }
+}
+
+/* The top half has three columns. */
 static void column(lv_obj_t *text, lv_coord_t x, lv_coord_t y)
 {
     lv_obj_set_pos(text, x, y);
-    lv_obj_set_width(text, 106);
+    lv_obj_set_width(text, COLUMN);
     lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(text, LV_LABEL_LONG_CLIP);
 }
 
 static void ring(int i, lv_coord_t x)
 {
-    lv_obj_t *arc = ui[i].meter = lv_arc_create(lv_scr_act());
+    lv_obj_t *arc = ui[i].meter = lv_arc_create(dashboard);
     lv_obj_remove_style(arc, NULL, LV_PART_KNOB);
     lv_obj_clear_flag(arc, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_pos(arc, x, 3);
-    lv_obj_set_size(arc, 100, 100);
+    lv_obj_set_size(arc, RING, RING);
     lv_arc_set_rotation(arc, 135);
     lv_arc_set_bg_angles(arc, 0, 270);
-    lv_obj_set_style_arc_width(arc, 9, 0);
-    lv_obj_set_style_arc_width(arc, 9, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_width(arc, 8, 0);
+    lv_obj_set_style_arc_width(arc, 8, LV_PART_INDICATOR);
     lv_obj_set_style_arc_opa(arc, LV_OPA_30, 0);
-    ui[i].pct = label(arc, &lv_font_montserrat_24, TEXT);
+    ui[i].pct = label(arc, &lv_font_montserrat_20, TEXT);
     lv_obj_align(ui[i].pct, LV_ALIGN_CENTER, 0, -7);
     ui[i].name = label(arc, &lv_font_montserrat_14, MUTED);
-    lv_obj_align(ui[i].name, LV_ALIGN_CENTER, 0, 16);
-    ui[i].text = label(lv_scr_act(), &lv_font_montserrat_14, TEXT); /* the first line is in the gap of the ring */
-    column(ui[i].text, x - 3, 88);
+    lv_obj_align(ui[i].name, LV_ALIGN_CENTER, 0, 12);
+    ui[i].text = label(dashboard, &lv_font_montserrat_14, TEXT); /* the first line is in the gap of the ring */
+    column(ui[i].text, x + (RING - COLUMN) / 2, 75);
 }
 
-static void bar(int i, lv_obj_t *card)
+/* A card for one computer: its icon, and the rows of its meters. */
+static void computer(int first, int rows, const lv_img_dsc_t *picture, lv_coord_t y)
 {
-    lv_coord_t y = 13 + 26 * (i - DASH_RINGS) - 54;
-    ui[i].name = label(card, &lv_font_montserrat_16, TEXT);
-    lv_obj_align(ui[i].name, LV_ALIGN_LEFT_MID, 10, y);
-    lv_obj_t *obj = ui[i].meter = lv_bar_create(card);
-    lv_obj_set_size(obj, 94, 8);
-    lv_obj_align(obj, LV_ALIGN_LEFT_MID, 55, y);
-    lv_obj_set_style_radius(obj, 4, 0);
-    lv_obj_set_style_radius(obj, 4, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_opa(obj, LV_OPA_30, 0);
-    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, LV_PART_INDICATOR);
-    ui[i].pct = label(card, &lv_font_montserrat_20, TEXT);
-    lv_obj_align(ui[i].pct, LV_ALIGN_RIGHT_MID, -104, y);
-    ui[i].text = label(card, &lv_font_montserrat_14, MUTED);
-    lv_obj_align(ui[i].text, LV_ALIGN_RIGHT_MID, -10, y);
+    lv_obj_t *card = box(dashboard, LEFT, y, WIDTH, 20 * rows + 3, 10);
+    icon(card, picture, 18 - WIDTH / 2);
+    for (int i = first; i < first + rows; i++) {
+        y = 20 * (i - first) - 10 * (rows - 1); /* from the middle of the card */
+        ui[i].name = label(card, &lv_font_montserrat_14, TEXT);
+        lv_obj_align(ui[i].name, LV_ALIGN_LEFT_MID, 36, y);
+        lv_obj_t *obj = ui[i].meter = lv_bar_create(card);
+        lv_obj_set_size(obj, 50, 7);
+        lv_obj_align(obj, LV_ALIGN_LEFT_MID, 72, y);
+        lv_obj_set_style_radius(obj, 4, 0);
+        lv_obj_set_style_radius(obj, 4, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_opa(obj, LV_OPA_30, 0);
+        lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, LV_PART_INDICATOR);
+        ui[i].pct = label(card, &lv_font_montserrat_16, TEXT);
+        lv_obj_align(ui[i].pct, LV_ALIGN_RIGHT_MID, 168 - WIDTH, y);
+        ui[i].text = label(card, &lv_font_montserrat_14, MUTED);
+        lv_obj_align(ui[i].text, LV_ALIGN_RIGHT_MID, -8, y);
+    }
 }
 
 static void show_meter(int i, const dash_meter_t *m)
@@ -222,14 +235,8 @@ static void show_meter(int i, const dash_meter_t *m)
 
 void dash_ui_show(const dash_model_t *model)
 {
-    static const buddy_mascot_state_t states[DASH_MOODS] = {
-        [DASH_IDLE] = BUDDY_MASCOT_IDLE,
-        [DASH_WORKING] = BUDDY_MASCOT_TYPING,
-        [DASH_ALERT] = BUDDY_MASCOT_RAINY,
-        [DASH_NO_NEWS] = BUDDY_MASCOT_SLEEPING,
-    };
+    light_icon(model ? 0 : -1);
     if (!model) model = &waiting;
-    crab_state = states[model->mood];
     lv_label_set_text(clock_label, model->clock);
     lv_label_set_text(date_label, model->date);
     for (int i = 0; i < DASH_METERS; i++) show_meter(i, &model->meter[i]);
@@ -255,6 +262,7 @@ static void show_row(int i, const dash_row_t *r)
 
 void dash_ui_show_list(const dash_list_t *list)
 {
+    light_icon(list->page);
     lv_label_set_text(list_title, list->title);
     lv_label_set_text(list_corner, list->corner);
     lv_label_set_text(list_message, list->rows ? "" : list->message);
@@ -273,17 +281,17 @@ static void list_init(void)
 {
     list_screen = lv_obj_create(NULL);
     empty_screen(list_screen);
-    list_title = label(list_screen, &lv_font_montserrat_20, TEXT);
+    list_title = label(list_screen, &lv_font_montserrat_16, TEXT);
     lv_label_set_long_mode(list_title, LV_LABEL_LONG_DOT);
-    lv_obj_set_size(list_title, 200, lv_font_get_line_height(&lv_font_montserrat_20));
-    lv_obj_align(list_title, LV_ALIGN_TOP_LEFT, 10, 6);
+    lv_obj_set_size(list_title, 164, lv_font_get_line_height(&lv_font_montserrat_16));
+    lv_obj_align(list_title, LV_ALIGN_TOP_LEFT, LEFT + 6, 9);
     list_corner = label(list_screen, &lv_font_montserrat_14, MUTED);
     lv_obj_align(list_corner, LV_ALIGN_TOP_RIGHT, -10, 10);
-    list_message = label(list_screen, &lv_font_montserrat_16, MUTED);
+    list_message = label(list_screen, &lv_font_montserrat_14, MUTED);
     lv_obj_set_style_text_align(list_message, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_center(list_message);
+    lv_obj_align(list_message, LV_ALIGN_CENTER, DASH_BAR / 2, 0);
     for (int i = 0; i < DASH_ROWS; i++) {
-        lv_obj_t *card = list_row[i].card = box(list_screen, 4, 35 + 41 * i, 312, 38, 8);
+        lv_obj_t *card = list_row[i].card = box(list_screen, LEFT, 35 + 41 * i, WIDTH, 38, 8);
         list_row[i].mark = box(card, 8, 7, 4, 24, 2);
         list_row[i].text = label(card, &lv_font_montserrat_16, TEXT);
         lv_label_set_long_mode(list_row[i].text, LV_LABEL_LONG_DOT);
@@ -299,18 +307,15 @@ void dash_ui_init(void)
 {
     dashboard = lv_scr_act();
     empty_screen(dashboard);
-    ring(0, 4);
-    ring(1, 216);
-    crab = lv_img_create(dashboard);
-    lv_obj_align(crab, LV_ALIGN_TOP_MID, 0, -8);
-    clock_label = label(dashboard, &lv_font_montserrat_24, TEXT);
-    column(clock_label, 107, 80);
+    ring(0, LEFT);
+    ring(1, LEFT + WIDTH - RING);
+    clock_label = label(dashboard, &lv_font_montserrat_28, TEXT);
+    column(clock_label, LEFT + (WIDTH - COLUMN) / 2, 23);
     date_label = label(dashboard, &lv_font_montserrat_14, MUTED);
-    column(date_label, 107, 108);
-    lv_obj_t *card = box(dashboard, 4, 127, 312, 109, 12);
-    for (int i = DASH_RINGS; i < DASH_METERS; i++) bar(i, card);
+    column(date_label, LEFT + (WIDTH - COLUMN) / 2, 55);
+    computer(DASH_RINGS, 4, &icon_pc, 108);
+    computer(DASH_RINGS + 4, 2, &icon_server, 194);
     list_init();
-
-    lv_timer_create(crab_tick, BUDDY_MASCOT_FRAME_MS, NULL);
+    bar_init();
     dash_ui_show(NULL);
 }

@@ -77,6 +77,7 @@ struct Display : LGFX {
         t.x_max = 3900;
         t.y_min = 3700;
         t.y_max = 200;
+        t.offset_rotation = 2; // half a turn from the picture, as in LovyanGFX's settings for its ST7789 version
         t.bus_shared = false;
         t.spi_host = -1; // software SPI
         t.pin_sclk = 25;
@@ -98,13 +99,17 @@ static bool flipped;
 static uint32_t last_line; // time of the last good line
 static bool away = true;
 
+static int rotation() { return flipped ? 3 : 1; }
+static void check_touch();
+
 static void flush(lv_disp_drv_t *drv, const lv_area_t *a, lv_color_t *px)
 {
     lcd.pushImage(a->x1, a->y1, lv_area_get_width(a), lv_area_get_height(a), (lgfx::rgb565_t *)px);
     lv_disp_flush_ready(drv);
+    check_touch(); // after each strip, because a new page takes about 100 ms and a tap can be shorter
 }
 
-static void hello() { Serial.println("CRABDASH 1"); }
+static void hello() { Serial.println("CRABDASH 2"); }
 
 static void read_serial()
 {
@@ -147,22 +152,25 @@ static void next_light(int steps)
     saved.putUChar("light", light);
 }
 
-// A tap: the PC sends the next page. A touch of 1.5 s: the next brightness. A touch of 6 s: the old brightness again,
-// and the picture upside down, for the other way to put the board on the desk.
+// A tap: the PC gets its place on the screen and selects the page. A touch of 1.5 s: the next brightness. A touch of
+// 6 s: the old brightness again, and the picture upside down, for the other way to put the board on the desk.
 static void check_touch()
 {
     static uint32_t next, start, end;
     static bool before;
     static enum { NO, TOUCHED, LIGHTED, TURNED } state;
+    static lgfx::touch_point_t finger; // where the pressure was highest: a light touch gives a wrong place
     uint32_t now = millis();
     if ((int32_t)(now - next) < 0) return;
     next = now + 20;
-    bool touched = !away && lcd.getTouch((int16_t *)nullptr, (int16_t *)nullptr);
+    lgfx::touch_point_t point;
+    bool touched = !away && lcd.getTouch(&point);
     if (before && !touched) end = now;
     before = touched;
+    if (touched && (state == NO || point.size > finger.size)) finger = point;
     if (!touched) {
         if (state == NO || now - end < GAP_MS) return; // a shorter gap is a bounce, not a second tap
-        if (state == TOUCHED && !away && end - start >= TAP_MS) Serial.println("TAP");
+        if (state == TOUCHED && !away && end - start >= TAP_MS) Serial.printf("TAP %d %d\n", finger.x, finger.y);
         state = NO;
     } else if (state == NO) {
         start = now;
@@ -174,8 +182,6 @@ static void check_touch()
         next_light(sizeof LIGHT - 1);
         flipped = !flipped;
         saved.putBool("flipped", flipped);
-        lcd.setRotation(flipped ? 3 : 1);
-        lv_obj_invalidate(lv_scr_act());
         state = TURNED;
     }
 }
@@ -198,7 +204,7 @@ void setup()
 
     bool known = lcd.init();
     if (!known) lcd.init_st7789();
-    lcd.setRotation(flipped ? 3 : 1);
+    lcd.setRotation(rotation());
     lcd.fillScreen(TFT_BLACK);
     // The power state is 38 when the chip is awake and shows the picture, 10 when it sleeps (white screen).
     Serial.printf("\ndisplay: %s, power %02x, %dx%d\n", known ? "LovyanGFX's settings" : "ST7789, own settings",
@@ -222,6 +228,10 @@ void loop()
     read_serial();
     check_away();
     check_touch();
+    if (lcd.getRotation() != rotation()) { // not in check_touch, which also runs in the middle of a picture
+        lcd.setRotation(rotation());
+        lv_obj_invalidate(lv_scr_act());
+    }
     lv_timer_handler();
     delay(5);
 }

@@ -15,6 +15,7 @@
 #define LV_FONT_MONTSERRAT_16 1
 #define LV_FONT_MONTSERRAT_20 1
 #define LV_FONT_MONTSERRAT_24 1
+#define LV_FONT_MONTSERRAT_28 1
 
 /* Only the widgets that the screen uses. */
 #define LV_USE_BTN 0

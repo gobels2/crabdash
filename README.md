@@ -1,20 +1,20 @@
 # CrabDash
 
 A small desk display for a Windows laptop. One look shows how much of your Claude limit is used, how much of the week is
-gone, and how busy the PC is: CPU, RAM, GPU and disk. A tap shows two more pages: the Claude Code sessions in Herdr that
-need you, and the open tasks in Paperclip.
+gone, and how busy the PC is: CPU, RAM, GPU and disk. It can also show the CPU and the RAM of a Linux server. The icons
+on the left open two more pages: the Claude Code sessions in Herdr that need you, and the open tasks in Paperclip.
 
-<img src="crabdash/screen.png" width="480" alt="The CrabDash screen: two rings with Claude's weekly usage and the part of the week that is gone, a pixel crab that types, the clock, and four bars for CPU, RAM, GPU and disk.">
+<img src="crabdash/screen.png" width="480" alt="The CrabDash screen: a bar with three icons, two rings with Claude's weekly usage and the part of the week that is gone, the clock, four rows for the PC (CPU, RAM, GPU, disk) and two rows for the server (CPU, RAM).">
 
 <img src="crabdash/lists.png" width="640" alt="The two list pages. Herdr: one session needs an answer, one stopped with an error, one is done. Paperclip: the first five of twelve open tasks, each with its status and its age.">
 
 - **Hardware:** the "Cheap Yellow Display" (ESP32-2432S028R, 2.8", 320×240), about 10 to 15 dollars. One USB data cable.
 - **No Wi-Fi, and no login token of Claude.** The PC sends one line of text each second over USB. The Claude numbers
   come from Claude Code's own status line.
-- **The crab tells you more:** it types while Claude answers, it stands in the rain when a limit is at 90 % or more,
-  and it sleeps when there is no news from Claude for 30 minutes.
+- **The colours tell you more:** a meter is amber from 85 % and red from 95 %. A Claude ring is grey when there is no
+  news from Claude for 30 minutes.
 - **It fits your plan:** with a 5-hour limit, the rings show the 5-hour and the weekly limit.
-- **The two lists are optional:** without Herdr or Paperclip, their pages say so, and the first page works as before.
+- **The server and the two lists are optional:** without them, their places say so, and the rest works as before.
 
 CrabDash is a fork. It is **based on [ClawPal](https://github.com/Kaayoos/clawpal) by
 [MinimalPulse](https://minimalpulse.com/)** and is independently maintained by [gobels2](https://github.com/gobels2).
@@ -51,12 +51,15 @@ answer in Claude Code.
 
 4. Only for the Paperclip page: make an API key on Paperclip's page of an agent ("API Keys"), then run
    `python crabdash.py paperclip` and paste the key. The Herdr page needs no step.
+5. Only for the server's CPU and RAM: add a host with the name `crabdash-server` to `~/.ssh/config`. The steps are in
+   [crabdash/README.md](crabdash/README.md#where-the-server-numbers-come-from).
 
 ## Use
 
 | Action | Result |
 |---|---|
-| Tap the screen | The next page: Claude and the PC, Herdr, Paperclip |
+| Tap an icon | Opens its page: the dashboard, Herdr or Paperclip |
+| Tap another place | The next page |
 | Hold the screen for 1.5 s | Brightness: 100 %, 50 %, 15 % |
 | Hold the screen for 6 s | Turns the picture upside down, for the other way to put the board on the desk |
 | `python crabdash.py once` | Prints the line of each page |

@@ -8,10 +8,12 @@ extern "C" {
 
 #define DASH_LINE_MAX 700 /* bytes of one line, without the line end */
 
-enum { DASH_RINGS = 2, DASH_METERS = 6 }; /* two rings, then four bars */
+#define DASH_BAR 40 /* width of the bar on the left, with an icon for each page */
+
+enum { DASH_PAGES = 3 };                  /* the dashboard and two lists */
+enum { DASH_RINGS = 2, DASH_METERS = 8 }; /* two rings, then four rows for the PC and two for the server */
 enum { DASH_ROWS = 5 };                   /* a list on one screen */
 enum { DASH_GREY, DASH_CLAUDE, DASH_PC, DASH_WARNING, DASH_CRITICAL, DASH_COLORS };
-enum { DASH_IDLE, DASH_WORKING, DASH_ALERT, DASH_NO_NEWS, DASH_MOODS };
 
 typedef struct {
     char name[8];
@@ -23,7 +25,6 @@ typedef struct {
 typedef struct {
     char clock[8];
     char date[16];
-    int mood;
     dash_meter_t meter[DASH_METERS];
 } dash_model_t;
 
@@ -34,6 +35,7 @@ typedef struct {
 } dash_row_t;
 
 typedef struct {
+    int page; /* the icon that is bright */
     char title[24];
     char corner[16];
     char message[64]; /* in the middle, when there are no rows */
