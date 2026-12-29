@@ -1,9 +1,11 @@
 """python -m unittest      Uses temp folders only: no real settings, registry, log or COM port."""
 import contextlib
+import ctypes
 import http.server
 import io
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -119,6 +121,7 @@ class ClaudeNumbers(TempFolder):
 
     def test_reads_again_only_after_a_change(self):
         self.session("a", NOW, five_hour=(10, NOW + HOUR))
+        os.utime(self.folder, (time.time() - 10,) * 2)
         claude = crabdash.Claude(self.folder)
         claude.refresh()
         first = claude.sessions
@@ -126,6 +129,14 @@ class ClaudeNumbers(TempFolder):
         self.assertIs(claude.sessions, first)
         self.session("new", NOW + 1, five_hour=(20, NOW + HOUR))
         os.replace(self.folder / "new.json", self.folder / "a.json")
+        self.assertEqual(claude.read(NOW)[0][1], 20)
+
+    def test_two_changes_with_the_same_time(self):
+        self.session("a", NOW, five_hour=(10, NOW + HOUR))
+        claude, changed = crabdash.Claude(self.folder), self.folder.stat().st_mtime_ns
+        self.assertEqual(claude.read(NOW)[0][1], 10)
+        self.session("a", NOW, five_hour=(20, NOW + HOUR))
+        os.utime(self.folder, ns=(changed, changed))
         self.assertEqual(claude.read(NOW)[0][1], 20)
 
     def test_old_files_go_away(self):
@@ -577,6 +588,45 @@ def run_with_a_fake_display(folder):
     crabdash.Link = lambda: link(lambda: ["COM5"], lambda device: port)
     crabdash.run()
     print(port.closed, b"".join(port.sent).decode())
+
+
+class Launch(unittest.TestCase):
+    """The shell of an agent can hold its programs in a job object. When the agent closes, Windows ends the whole job."""
+    MAY_LEAVE, ENDS_ITS_PROGRAMS = 0x800, 0x2000
+
+    def launch_in_a_job(self, limits):
+        """Starts a program from a job, then closes the job: (what `launch` printed, does the program still run?)."""
+        kernel32, handle = ctypes.WinDLL("kernel32"), ctypes.c_void_p
+        kernel32.CreateJobObjectW.restype = kernel32.OpenProcess.restype = handle
+        job, info = handle(kernel32.CreateJobObjectW(None, None)), ctypes.create_string_buffer(144)
+        struct.pack_into("<I", info, 16, limits)
+        self.assertTrue(kernel32.SetInformationJobObject(job, 9, info, 144))
+        code = ("import sys, crabdash; input(); "
+                "print(crabdash.launch([sys.executable, '-c', 'import time; time.sleep(30)']).pid, flush=True); input()")
+        shell = subprocess.Popen([sys.executable, "-B", "-c", code], cwd=crabdash.HERE, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        with shell:
+            self.assertTrue(kernel32.AssignProcessToJobObject(job, handle(int(shell._handle))))
+            shell.stdin.write("\n")
+            shell.stdin.flush()
+            printed = []
+            while not (row := shell.stdout.readline().strip()).isdigit():
+                self.assertTrue(row, "the shell ended")
+                printed.append(row)
+            program = handle(kernel32.OpenProcess(0x100001, False, int(row)))  # SYNCHRONIZE, PROCESS_TERMINATE
+            kernel32.CloseHandle(job)
+            shell.wait(10)
+        runs = kernel32.WaitForSingleObject(program, 1000) == 258  # WAIT_TIMEOUT
+        kernel32.TerminateProcess(program, 0)
+        kernel32.CloseHandle(program)
+        return printed, runs
+
+    def test_the_program_stays_when_the_job_ends(self):
+        self.assertEqual(self.launch_in_a_job(self.ENDS_ITS_PROGRAMS | self.MAY_LEAVE), ([], True))
+
+    def test_a_job_that_lets_no_program_leave(self):
+        printed, runs = self.launch_in_a_job(self.ENDS_ITS_PROGRAMS)
+        self.assertEqual((printed, runs), (["Program: it ends together with this terminal."], False))
 
 
 class Program(TempFolder):

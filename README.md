@@ -65,7 +65,7 @@ answer in Claude Code.
 | `python crabdash.py once` | Prints the line of each page |
 | `python crabdash.py paperclip` | Asks for Paperclip's address and key, checks them and saves them |
 | `python crabdash.py stop` | Stops the program and frees the COM port. Do this before you flash the board |
-| `python crabdash.py start` | Starts it again, with no window |
+| `python crabdash.py start` | Starts it again, with no window. It stays when you close the terminal |
 | `python crabdash.py uninstall` | Removes the autostart and the status line |
 
 The log is `%LOCALAPPDATA%\crabdash\crabdash.log`.

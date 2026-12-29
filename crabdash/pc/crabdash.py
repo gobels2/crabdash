@@ -309,7 +309,9 @@ class Claude:
             changed = None
         if changed == self.changed:
             return
-        self.changed, self.sessions = changed, []
+        # The time of a folder moves in steps, so one more change can leave a new time as it is. Then read again later.
+        settled = time.time_ns() - (changed or 0) > 10 ** 9
+        self.changed, self.sessions = changed if settled else 0, []
         for path in self.folder.glob("*.json"):
             try:
                 data = json.loads(path.read_text("utf-8"))
@@ -774,10 +776,22 @@ def install():
     start()
 
 
+def launch(command):
+    """Starts a hidden program that stays when its starter closes. The shell of an agent can hold its programs in a job
+    object, and Windows ends the whole job when the agent closes. So the program leaves the job."""
+    hidden = subprocess.CREATE_NO_WINDOW
+    try:
+        return subprocess.Popen(command, cwd=HERE, creationflags=hidden | subprocess.CREATE_BREAKAWAY_FROM_JOB)
+    except PermissionError:  # this job lets no program leave
+        program = subprocess.Popen(command, cwd=HERE, creationflags=hidden)
+        print("Program: it ends together with this terminal.", flush=True)
+        return program
+
+
 def start():
     if is_running():
         return print("Program: runs already.")
-    subprocess.Popen([PYTHONW, HERE / "crabdash.py"], cwd=HERE, creationflags=subprocess.CREATE_NO_WINDOW)
+    launch([PYTHONW, HERE / "crabdash.py"])
     print("Program: started." if wait_until(is_running) else "Program: did NOT start.")
 
 
