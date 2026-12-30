@@ -160,7 +160,7 @@ class FakePipe(io.BytesIO):
 
 def terminal(state, minutes, tab, seen="1", address="t1", life="live", title="a title"):
     return {"address": address, "state": life, "status": state and {"app": "claude-code", "state": state}, "turn": 2,
-            "status_ms": (time.time() - minutes * 60) * 1000, "title": title,
+            "status_ms": state and (time.time() - minutes * 60) * 1000, "title": title,  # a plain shell has null
             "labels": {"where": "Home / " + tab, "herdr.seen": seen}}
 
 

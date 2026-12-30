@@ -393,7 +393,7 @@ def herdr_sessions():
             continue
         tab = labels.get("where", "").partition(" / ")[2]
         name = tab if tab and not tab.isdigit() else terminal.get("title") or terminal["address"]
-        sessions.append((status.get("state"), terminal.get("status_ms", 0) / 1000, name))
+        sessions.append((status.get("state"), (terminal.get("status_ms") or 0) / 1000, name))
     return sessions
 
 
