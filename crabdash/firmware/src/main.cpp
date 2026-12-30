@@ -117,6 +117,7 @@ static void read_serial()
     static size_t length;
     static dash_model_t model;
     static dash_list_t list;
+    static dash_badges_t badges;
     while (Serial.available()) {
         char c = Serial.read();
         if (c != '\n') {
@@ -128,6 +129,7 @@ static void read_serial()
         if (!strcmp(line, "?")) hello();
         if (dash_parse(line, &model)) dash_ui_show(&model);
         else if (dash_parse_list(line, &list)) dash_ui_show_list(&list);
+        else if (dash_parse_badges(line, &badges)) dash_ui_show_badges(&badges);
         else continue;
         last_line = millis();
         away = false;

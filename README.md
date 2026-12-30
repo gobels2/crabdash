@@ -2,14 +2,15 @@
 
 A small desk display for a Windows laptop. One look shows how much of your Claude limit is used, how much of the week is
 gone, and how busy the PC is: CPU, RAM, GPU and disk. It can also show the CPU and the RAM of a Linux server. The icons
-on the left open two more pages: the Claude Code sessions in Herdr that need you, and the open tasks in Paperclip.
+on the left open two more pages: the Claude Code sessions in Herdr that need you, and the open tasks in Paperclip. A red
+circle on an icon tells how many there are.
 
-<img src="crabdash/screen.png" width="480" alt="The CrabDash screen: a bar with three icons, two rings with Claude's weekly usage and the part of the week that is gone, the clock, four rows for the PC (CPU, RAM, GPU, disk) and two rows for the server (CPU, RAM).">
+<img src="crabdash/screen.png" width="480" alt="The CrabDash screen: a bar with three icons, two of them with a number in a red circle, two rings with Claude's weekly usage and the part of the week that is gone, the clock, four rows for the PC (CPU, RAM, GPU, disk) and two rows for the server (CPU, RAM).">
 
 <img src="crabdash/lists.png" width="640" alt="The two list pages. Herdr: one session needs an answer, one stopped with an error, one is done. Paperclip: the first five of twelve open tasks, each with its status and its age.">
 
 - **Hardware:** the "Cheap Yellow Display" (ESP32-2432S028R, 2.8", 320×240), about 10 to 15 dollars. One USB data cable.
-- **No Wi-Fi, and no login token of Claude.** The PC sends one line of text each second over USB. The Claude numbers
+- **No Wi-Fi, and no login token of Claude.** The PC sends two lines of text each second over USB. The Claude numbers
   come from Claude Code's own status line.
 - **The colours tell you more:** a meter is amber from 85 % and red from 95 %. A Claude ring is grey when there is no
   news from Claude for 30 minutes.

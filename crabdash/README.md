@@ -2,7 +2,8 @@
 
 A small desk display for a Windows laptop. It runs on the "Cheap Yellow Display" (ESP32-2432S028R, 2.8", 320×240),
 over the USB cable. It needs no Wi-Fi and no password. It has three pages. The bar on the left has an icon for each one,
-and a tap on an icon opens its page. A tap on another place shows the next page.
+and a tap on an icon opens its page. A tap on another place shows the next page. A red circle on the icon of a list
+tells how many rows the list has.
 
 1. Claude's usage limits (5-hour and weekly), the PC's load (CPU, RAM, GPU, disk), and the load of a
    [server](#where-the-server-numbers-come-from) (CPU, RAM).
@@ -25,12 +26,12 @@ The icons are from Font Awesome Free 5 (CC BY 4.0), which is in this repository 
 ```
 crabdash/firmware/   PlatformIO project (Arduino, LovyanGFX, LVGL 8.4)
   src/dash.h         the two models and the functions that both the display and the simulator use
-  src/dash_ui.c      reads one line, draws the dashboard or a list
+  src/dash_ui.c      reads one line, draws the dashboard, a list or the red circles
   src/main.cpp       display, touch, USB serial
   src/icons.h        the icons. icons.py makes this file
 crabdash/sim/        the same screen on the PC: checks the layout, saves PNG files (zig cc)
 crabdash/pc/         the PC program (Python)
-  crabdash.py        reads the PC, the server, Claude, Herdr and Paperclip, sends one line each second
+  crabdash.py        reads the PC, the server, Claude, Herdr and Paperclip, sends one page each second
   statusline.py      Claude Code's status line: saves the limits that Claude Code gives it
 ```
 
@@ -39,7 +40,7 @@ So a change of these needs no new firmware. One more list needs one more icon.
 
 ## The lines (PC to display)
 
-115200 baud, 8N1, ASCII, one line each second, `|` between the fields, `\n` at the end, 700 bytes or fewer. The display
+115200 baud, 8N1, ASCII, one page each second, `|` between the fields, `\n` at the end, 700 bytes or fewer. The display
 shows the page of the line that it gets. The dashboard:
 
 ```
@@ -72,6 +73,15 @@ CL2|1|Herdr: 2 for you|15:42||3|LOGIN PAGE|answer~2 min|2|Weekly report|done~14 
 | 5 to 19 | up to five rows with three fields each: colour, text (79 bytes or fewer), note with two lines (23 bytes or fewer) |
 | last | `END` |
 
+The red circles on the icons come in a line of their own, before the line of each page:
+
+```
+CB2||3|12|END
+```
+
+It has one text for each icon, from top to bottom: the number of rows of its list (`99+` for more than 99). An empty
+text is no circle. A firmware that does not know this line ignores it.
+
 The display ignores a line with another start, another end or a wrong number of fields.
 
 ## The answers (display to PC)
@@ -83,15 +93,17 @@ The display ignores a line with another start, another end or a wrong number of 
 
 ## What the display does by itself
 
-- No good line for 10 s: "Waiting for PC", no icon is bright, and the light goes to its lowest level.
+- No good line for 10 s: "Waiting for PC", no icon is bright or has a red circle, and the light goes to its lowest
+  level.
 - No good line for 5 min: the light goes off. The next good line turns it on.
 - A touch of 1.5 s changes the brightness (100 %, 50 %, 15 %). A touch of 6 s turns the picture upside down. The
   display remembers both.
 
 ## The two lists
 
-A list with more than five rows shows the next five each 10 s. The PC program reads a list only while its page shows, in
-a second thread, so a slow answer does not stop the display.
+A list with more than five rows shows the next five each 10 s. The red circle on its icon has the number of its rows, on
+each page. So the PC program always reads both lists: Herdr each 2 s, Paperclip each 30 s, in second threads, so a slow
+answer does not stop the display. No row, no answer or no key: no circle.
 
 ### Where the Herdr list comes from
 

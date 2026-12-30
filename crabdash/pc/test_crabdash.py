@@ -263,6 +263,35 @@ class PaperclipPage(TempFolder):
         self.assertEqual(FakePaperclip.calls, ["/moved"])  # it did not follow the redirect
 
 
+class Badges(unittest.TestCase):
+    """The red circle on the icon of a list: how many rows the list has."""
+    TASK = "todo", 0, "a task"
+
+    def pages(self, *reads):
+        return [crabdash.List(page, "Test", "open", "Nothing.", crabdash.TASK_STATES, read, every=30)
+                for page, read in enumerate(reads, 1)]
+
+    def test_example_from_the_readme(self):
+        other = "done", 0, "not on the page"
+        text = crabdash.badge_line(self.pages(lambda: [self.TASK, other] * 3, lambda: [self.TASK] * 12))
+        self.assertEqual(text, "CB2||3|12|END")
+        self.assertIn(text, (crabdash.HERE.parent / "README.md").read_text("utf-8"))
+
+    def test_no_row_no_circle(self):
+        no_key = mock.Mock(side_effect=crabdash.Unavailable("No key yet."))
+        self.assertEqual(crabdash.badge_line(self.pages(lambda: [], no_key)), "CB2||||END")
+
+    def test_three_characters_or_fewer(self):
+        text = crabdash.badge_line(self.pages(lambda: [self.TASK] * 99, lambda: [self.TASK] * 100))
+        self.assertEqual(text, "CB2||99|99+|END")
+
+    def test_old_rows_do_not_count(self):
+        pages = self.pages(lambda: [self.TASK], lambda: [self.TASK])
+        self.assertEqual(crabdash.badge_line(pages), "CB2||1|1|END")
+        pages[0].result = pages[0].result[0] - 61, *pages[0].result[1:]
+        self.assertEqual(crabdash.badge_line(pages), "CB2|||1|END")
+
+
 class SlowPage(unittest.TestCase):
     def page(self, read):
         return crabdash.List(1, "Test", "open", "Nothing.", crabdash.TASK_STATES, read, every=30)
@@ -575,7 +604,7 @@ def run_with_a_fake_display(folder):
     crabdash.MUTEX, crabdash.STOP_EVENT = r"Local\CrabDashTest", r"Local\CrabDashTestStop"
     crabdash.DATA, crabdash.SESSIONS, crabdash.PAPERCLIP = (Path(folder) / name for name in ("", "sessions", "no.json"))
     crabdash.SSH_CONFIG = Path(folder) / "no-config"
-    crabdash.herdr_terminals = lambda: []
+    crabdash.herdr_terminals = lambda: [terminal("blocked", 1, "a question")]
     taps = {2: b"TAP 200 120\r\n", 3: b"TAP 20 200\r\n", 4: b"TAP 20 120\r\n", 5: b"TAP 20 40\r\n"}
     port, link, calls = FakePort(b"CRABDASH 2\n", taps), crabdash.Link, []
     real_line = crabdash.current_line
@@ -648,13 +677,14 @@ class Program(TempFolder):
             self.assertFalse(crabdash.is_running())
         self.assertEqual(output.getvalue(), "CrabDash does not run.\nCrabDash stopped.\n")
         sent = first.communicate(timeout=10)[0]
-        rows = sent.strip().splitlines()
+        hello, *rows = sent.strip().splitlines()
+        self.assertEqual((hello, set(rows[::2])), ("True ?", {"CB2||1||END"}), sent)  # the circles, before each page
+        rows = rows[1::2]
         # A tap on the page: the next one. Then three taps on the icons: the last page, the one before it, the first.
-        self.assertEqual([row[:11] for row in [rows[0], *rows[2:5]]],
-                         ["True ?", "CL2|1|Herdr", "CL2|2|Paper", "CL2|1|Herdr"], sent)
+        self.assertEqual([row[:11] for row in rows[1:4]], ["CL2|1|Herdr", "CL2|2|Paper", "CL2|1|Herdr"], sent)
         self.assertTrue(all(row.startswith("CD2|") and row.endswith("|CPU|-1|2|not set up|RAM|-1|2||END")
-                            for row in [rows[1], *rows[5:]]), sent)
-        self.assertGreaterEqual(len(rows), 7)
+                            for row in [rows[0], *rows[4:]]), sent)
+        self.assertGreaterEqual(len(rows), 6)
         text = (self.folder / "crabdash.log").read_text("utf-8")
         for part in ("connected: COM5", "KeyError: 'missing'", "tap at 200,120", "Paperclip: No key yet.", "Herdr: ok"):
             self.assertEqual(text.count(part), 1, (part, text))

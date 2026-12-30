@@ -43,15 +43,22 @@ typedef struct {
     dash_row_t row[DASH_ROWS];
 } dash_list_t;
 
+typedef struct {
+    char text[DASH_PAGES][4]; /* the number in the red circle of each icon. Empty: no circle */
+} dash_badges_t;
+
 /* These read one line (formats: ../../README.md). A bad line gives false and leaves *out as it was. */
 bool dash_parse(const char *line, dash_model_t *out);
 bool dash_parse_list(const char *line, dash_list_t *out);
+bool dash_parse_badges(const char *line, dash_badges_t *out);
 /* Builds the two screens, 320x240. */
 void dash_ui_init(void);
-/* Shows the dashboard with new values. NULL = the PC is away. */
+/* Shows the dashboard with new values. NULL = the PC is away, so the red circles go too. */
 void dash_ui_show(const dash_model_t *model);
 /* Shows a list. */
 void dash_ui_show_list(const dash_list_t *list);
+/* Shows the red circles. They are on each page, because the bar is. */
+void dash_ui_show_badges(const dash_badges_t *badges);
 
 #ifdef __cplusplus
 }

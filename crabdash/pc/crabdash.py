@@ -1,6 +1,7 @@
-"""CrabDash, PC side: sends one page to the USB display, one line each second. The pages: Claude's usage limits with the
-load of the PC and of a server, Herdr's sessions that need you, Paperclip's open tasks. The display tells where the
-finger taps: on an icon (that page) or on another place (the next page).
+"""CrabDash, PC side: sends one page to the USB display each second. The pages: Claude's usage limits with the load of
+the PC and of a server, Herdr's sessions that need you, Paperclip's open tasks. A red circle on the icon of a list tells
+how many rows it has. The display tells where the finger taps: on an icon (that page) or on another place (the next
+page).
 
 python crabdash.py [run | once | start | stop | install | uninstall | paperclip]      The line formats: ../README.md
 """
@@ -424,7 +425,8 @@ def paperclip_tasks(settings=None):
 
 
 class List:
-    """A page with rows. It reads only while it shows, in its own thread, so a slow answer never stops the display."""
+    """A page with rows. It reads in its own thread, so a slow answer never stops the display. It also reads while
+    another page shows, for the red circle on its icon."""
     ROWS, FLIP = 5, 10  # rows on one screen, seconds until the next screen
 
     def __init__(self, page, name, count, nothing, states, read, every):
@@ -448,8 +450,8 @@ class List:
             log_once(error)
             self.result = time.monotonic(), [], "Error: see crabdash.log"
 
-    def line(self, shown):
-        """`shown`: for how many seconds this page shows."""
+    def newest(self):
+        """(rows, message). It reads again when it is time."""
         now = time.monotonic()
         if now >= self.next_read and not self.thread.is_alive():
             self.next_read = now + self.every
@@ -457,8 +459,11 @@ class List:
             self.thread.start()
             self.thread.join(0.3)  # mostly enough, so a tap shows new rows at once
         read_at, rows, message = self.result
-        if now - read_at > 60:
-            rows, message = [], f"Waiting for {self.name}..."
+        return (rows, message) if now - read_at <= 60 else ([], f"Waiting for {self.name}...")
+
+    def line(self, shown):
+        """`shown`: for how many seconds this page shows."""
+        rows, message = self.newest()
         screens = max(1, -(-len(rows) // self.ROWS))
         screen = int(shown // self.FLIP) % screens
         title = f"{self.name}: {len(rows)} {self.count}" if rows else self.name
@@ -493,6 +498,12 @@ def list_line(page, title, corner, message, rows):
     for color, text, note in rows:
         fields += [str(color), clean(text, 79), clean(note)]
     return "|".join(fields + ["END"])
+
+
+def badge_line(lists):
+    """The red circle on each icon tells how many rows its list has. The dashboard has no circle."""
+    counts = [0] + [len(page.newest()[0]) for page in lists]
+    return "|".join(["CB2", *("99+" if count > 99 else str(count or "") for count in counts), "END"])
 
 
 def line(now, meters):
@@ -676,7 +687,8 @@ def run():
             if now >= next_line:  # also while a list shows, because the load is the mean since the last call
                 next_line = now + 1
                 dashboard = current_line(claude, metrics, server)
-            link.send(lists[page - 1].line(now - since) if page else dashboard)
+            shown = lists[page - 1].line(now - since) if page else dashboard
+            link.send(badge_line(lists) + "\n" + shown)
         except Exception as error:
             log_once(error)
     link.close()
@@ -690,10 +702,12 @@ def once():
         wait_until(lambda: server.read()[0][0] >= 0)
     print(current_line(Claude(), metrics, server))
     server.close()
-    for page in make_lists():
+    lists = make_lists()
+    for page in lists:
         page.line(0)
         page.thread.join(15)
         print(page.line(0))
+    print(badge_line(lists))
 
 
 def stop():

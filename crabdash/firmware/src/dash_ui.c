@@ -1,4 +1,5 @@
-/* The CrabDash screens. On the left of each one: a bar with an icon for each page.
+/* The CrabDash screens. On the left of each one: a bar with an icon for each page. An icon can have a red circle with a
+ * number.
  * The dashboard: two rings for Claude, the clock between them, four rows for the PC and two for the server.
  * The list: a title and up to five rows.
  * The colours come from ClawPal by MinimalPulse (GPL-3.0). */
@@ -35,7 +36,7 @@ static const dash_model_t waiting = {
 
 static struct { lv_obj_t *name, *meter, *pct, *text; } ui[DASH_METERS];
 static struct { lv_obj_t *card, *mark, *text, *note; } list_row[DASH_ROWS];
-static struct { lv_obj_t *button, *icon; } page_icon[DASH_PAGES];
+static struct { lv_obj_t *button, *icon, *badge; } page_icon[DASH_PAGES];
 static lv_obj_t *dashboard, *clock_label, *date_label;
 static lv_obj_t *list_screen, *list_title, *list_corner, *list_message;
 
@@ -102,6 +103,15 @@ bool dash_parse_list(const char *line, dash_list_t *out)
     return true;
 }
 
+bool dash_parse_badges(const char *line, dash_badges_t *out)
+{
+    enum { FIELDS = 1 + DASH_PAGES + 1 };
+    char buf[DASH_LINE_MAX + 1], *field[FIELDS];
+    if (split(line, buf, field, FIELDS) != FIELDS || strcmp(field[0], "CB2")) return false;
+    for (int i = 0; i < DASH_PAGES; i++) COPY(out->text[i], field[1 + i]);
+    return true;
+}
+
 static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, uint32_t color)
 {
     lv_obj_t *obj = lv_label_create(parent);
@@ -140,6 +150,21 @@ static lv_obj_t *icon(lv_obj_t *parent, const lv_img_dsc_t *picture, lv_coord_t 
     return obj;
 }
 
+/* A red circle at the top right of an icon. Two or three characters make it wider, to the left. */
+static lv_obj_t *badge(lv_obj_t *bar, lv_coord_t y)
+{
+    lv_obj_t *obj = label(bar, &lv_font_montserrat_14, 0xFFFFFF);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(colors[DASH_CRITICAL]), 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_hor(obj, 4, 0);
+    lv_obj_set_style_pad_ver(obj, 1, 0);
+    lv_obj_set_style_min_width(obj, lv_font_get_line_height(&lv_font_montserrat_14) + 2, 0);
+    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(obj, LV_ALIGN_TOP_RIGHT, -1, y);
+    return obj;
+}
+
 /* The PC program gives each icon a third of the height, and some dots on the right of the bar (page_after). */
 static void bar_init(void)
 {
@@ -149,6 +174,7 @@ static void bar_init(void)
         page_icon[i].button = box(bar, 2, 80 * i + 20, DASH_BAR - 4, 40, 8);
         lv_obj_set_style_bg_color(page_icon[i].button, lv_color_hex(BUTTON), 0);
         page_icon[i].icon = icon(page_icon[i].button, pictures[i], 0);
+        page_icon[i].badge = badge(bar, 80 * i + 12);
     }
 }
 
@@ -158,6 +184,15 @@ static void light_icon(int page)
     for (int i = 0; i < DASH_PAGES; i++) {
         lv_obj_set_style_bg_opa(page_icon[i].button, i == page ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         lv_obj_set_style_img_recolor(page_icon[i].icon, lv_color_hex(i == page ? TEXT : DARK_ICON), 0);
+    }
+}
+
+void dash_ui_show_badges(const dash_badges_t *badges)
+{
+    for (int i = 0; i < DASH_PAGES; i++) {
+        lv_label_set_text(page_icon[i].badge, badges->text[i]);
+        if (*badges->text[i]) lv_obj_clear_flag(page_icon[i].badge, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(page_icon[i].badge, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
@@ -235,8 +270,12 @@ static void show_meter(int i, const dash_meter_t *m)
 
 void dash_ui_show(const dash_model_t *model)
 {
+    static const dash_badges_t no_badges;
     light_icon(model ? 0 : -1);
-    if (!model) model = &waiting;
+    if (!model) {
+        model = &waiting;
+        dash_ui_show_badges(&no_badges);
+    }
     lv_label_set_text(clock_label, model->clock);
     lv_label_set_text(date_label, model->date);
     for (int i = 0; i < DASH_METERS; i++) show_meter(i, &model->meter[i]);
